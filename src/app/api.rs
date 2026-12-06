@@ -1,5 +1,6 @@
 use std::time::{Duration, Instant};
 
+mod agent_handoff;
 mod agent_history;
 mod agent_view;
 mod agents;
@@ -1159,6 +1160,19 @@ impl App {
             }
             Method::AgentHistoryRehydrate(params) => {
                 return self.handle_agent_history_rehydrate(request.id, params);
+            }
+            Method::AgentHandoffPrepare(_) | Method::AgentHandoffImport(_) => {
+                return responses::encode_error(
+                    request.id,
+                    "invalid_request",
+                    "agent.handoff.prepare/import are handled asynchronously by the server",
+                );
+            }
+            Method::AgentHandoffRelease(params) => {
+                return self.handle_agent_handoff_release(request.id, params);
+            }
+            Method::AgentHandoffLaunch(params) => {
+                return self.handle_agent_handoff_launch(request.id, params);
             }
             Method::AgentPrompt(_) => {
                 return responses::encode_error(

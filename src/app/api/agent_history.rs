@@ -49,38 +49,64 @@ impl App {
                 format!("session {} is already running in another pane", entry.id),
             );
         }
-        let Some(plan) = crate::agent_handoff::resume_plan(&entry.session) else {
-            return encode_error(
+        let labels = crate::agent_handoff::history::LiveObservation {
+            session: entry.session.clone(),
+            cwd: PathBuf::from(&entry.cwd),
+            workspace_label: entry.workspace_label.clone(),
+            tab_label: entry.tab_label.clone(),
+            agent_name: entry.agent_name.clone(),
+            title: entry.title.clone(),
+        };
+        match self.launch_resumed_session(labels, params.workspace_id.as_deref(), params.focus) {
+            Ok(launched) => encode_success(
                 id,
+                ResponseResult::AgentHistoryRehydrated {
+                    entry,
+                    workspace_id: launched.workspace_id,
+                    tab_id: launched.tab_id,
+                    pane_id: launched.pane_id,
+                },
+            ),
+            Err((code, message)) => encode_error(id, code, message),
+        }
+    }
+
+    /// Open a shell in `observation.cwd` (a tab in a workspace already there,
+    /// or a new workspace) and run the agent's resume command in it.
+    pub(super) fn launch_resumed_session(
+        &mut self,
+        observation: crate::agent_handoff::history::LiveObservation,
+        workspace_id: Option<&str>,
+        focus: bool,
+    ) -> Result<LaunchedSession, (&'static str, String)> {
+        let session = observation.session.clone();
+        let plan = crate::agent_handoff::resume_plan(&session).ok_or_else(|| {
+            (
                 "agent_session_not_resumable",
                 format!(
                     "{} sessions from {} cannot be resumed",
-                    entry.session.agent, entry.session.source
+                    session.agent, session.source
                 ),
-            );
-        };
-        let Some(command) = crate::app::agent_resume::shell_command_from_argv(&plan.argv) else {
-            return encode_error(id, "agent_session_not_resumable", "empty resume command");
-        };
-        let cwd = PathBuf::from(&entry.cwd);
+            )
+        })?;
+        let command = crate::app::agent_resume::shell_command_from_argv(&plan.argv).ok_or((
+            "agent_session_not_resumable",
+            "empty resume command".to_string(),
+        ))?;
+        let cwd = observation.cwd.clone();
         if !cwd.is_dir() {
-            return encode_error(
-                id,
+            return Err((
                 "cwd_unavailable",
-                format!("directory {} does not exist on this machine", entry.cwd),
-            );
+                format!("directory {} does not exist on this machine", cwd.display()),
+            ));
         }
-        let target_ws = match params.workspace_id.as_deref() {
-            Some(workspace_id) => match self.parse_workspace_id(workspace_id) {
-                Some(ws_idx) => Some(ws_idx),
-                None => {
-                    return encode_error(
-                        id,
-                        "workspace_not_found",
-                        format!("workspace {workspace_id} not found"),
-                    )
-                }
-            },
+        let target_ws = match workspace_id {
+            Some(workspace_id) => Some(self.parse_workspace_id(workspace_id).ok_or_else(|| {
+                (
+                    "workspace_not_found",
+                    format!("workspace {workspace_id} not found"),
+                )
+            })?),
             None => self.workspace_for_cwd(&cwd),
         };
         let created = match target_ws {
@@ -89,57 +115,43 @@ impl App {
                 .create_workspace_with_launch_env(cwd, false, Vec::new())
                 .map(|ws_idx| (ws_idx, 0, true)),
         };
-        let (ws_idx, tab_idx, new_workspace) = match created {
-            Ok(created) => created,
-            Err(err) => return encode_error(id, "tab_create_failed", err.to_string()),
-        };
+        let (ws_idx, tab_idx, new_workspace) =
+            created.map_err(|err| ("tab_create_failed", err.to_string()))?;
         let root_pane = self.state.workspaces[ws_idx].tabs[tab_idx].root_pane;
-        let Some(terminal_id) = self.state.workspaces[ws_idx]
+        let terminal_id = self.state.workspaces[ws_idx]
             .terminal_id(root_pane)
             .cloned()
-        else {
-            return encode_error(id, "tab_create_failed", "new pane has no terminal");
-        };
+            .ok_or(("tab_create_failed", "new pane has no terminal".to_string()))?;
 
         let mut input = command;
         input.push('\r');
-        let sent = self
-            .terminal_runtimes
+        self.terminal_runtimes
             .get(&terminal_id)
             .ok_or_else(|| "new pane has no running shell".to_string())
             .and_then(|runtime| {
                 runtime
                     .try_send_bytes(Bytes::from(input))
                     .map_err(|err| err.to_string())
-            });
-        if let Err(err) = sent {
+            })
             // Leave the shell open in the right directory so the user can retry by hand.
-            return encode_error(id, "input_failed", err);
-        }
+            .map_err(|err| ("input_failed", err))?;
 
         if let Some(terminal) = self.state.terminals.get_mut(&terminal_id) {
             terminal.set_persisted_agent_session(crate::agent_resume::PersistedAgentSession {
-                source: entry.session.source.clone(),
-                agent: entry.session.agent.clone(),
+                source: session.source.clone(),
+                agent: session.agent.clone(),
                 session_ref: crate::agent_resume::AgentSessionRef {
-                    kind: entry.session.kind,
-                    value: entry.session.value.clone(),
+                    kind: session.kind,
+                    value: session.value.clone(),
                 },
             });
         }
         self.state.agent_session_history.seed(
             terminal_id,
-            crate::agent_handoff::history::LiveObservation {
-                session: entry.session.clone(),
-                cwd: PathBuf::from(&entry.cwd),
-                workspace_label: entry.workspace_label.clone(),
-                tab_label: entry.tab_label.clone(),
-                agent_name: entry.agent_name.clone(),
-                title: entry.title.clone(),
-            },
+            observation,
             crate::agent_handoff::now_ms(),
         );
-        if params.focus {
+        if focus {
             self.state.switch_workspace_tab(ws_idx, tab_idx);
             self.state.mode = crate::app::state::Mode::Terminal;
         }
@@ -151,19 +163,11 @@ impl App {
         } else {
             self.emit_tab_created_events(ws_idx, tab_idx);
         }
-
-        let workspace_id = self.public_workspace_id(ws_idx);
-        let tab_id = self.public_tab_id(ws_idx, tab_idx).unwrap_or_default();
-        let pane_id = self.public_pane_id(ws_idx, root_pane).unwrap_or_default();
-        encode_success(
-            id,
-            ResponseResult::AgentHistoryRehydrated {
-                entry,
-                workspace_id,
-                tab_id,
-                pane_id,
-            },
-        )
+        Ok(LaunchedSession {
+            workspace_id: self.public_workspace_id(ws_idx),
+            tab_id: self.public_tab_id(ws_idx, tab_idx).unwrap_or_default(),
+            pane_id: self.public_pane_id(ws_idx, root_pane).unwrap_or_default(),
+        })
     }
 
     /// Open a new tab running a shell in `cwd`. Returns (ws, tab, new_workspace).
@@ -223,6 +227,12 @@ impl App {
                 .map(|(ws_idx, _)| ws_idx)
         })
     }
+}
+
+pub(super) struct LaunchedSession {
+    pub workspace_id: String,
+    pub tab_id: String,
+    pub pane_id: String,
 }
 
 fn history_entry_not_found(id: String, entry_id: &str) -> String {

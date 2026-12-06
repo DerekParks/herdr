@@ -3,7 +3,10 @@
 //! Fork feature. Kept in its own module so upstream files only carry small
 //! hook calls into it.
 
+pub(crate) mod checkpoint;
+pub(crate) mod git;
 pub(crate) mod history;
+pub(crate) mod transcript;
 
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -259,6 +262,7 @@ mod tests {
             started_at_ms: 1,
             ended_at_ms: 2,
             reason: AgentHistoryEndReason::Exited,
+            moved_to: None,
         };
         save_history(&path, std::slice::from_ref(&entry)).unwrap();
         assert_eq!(load_history(&path), vec![entry]);

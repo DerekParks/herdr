@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::agent_history::AgentHistoryEntry;
+use super::agent_history::{AgentHandoffTicket, AgentHistoryEntry};
 use super::agents::AgentInfo;
 use super::common::{ClientWindowTitleReason, NotificationShowReason};
 use super::events::EventEnvelope;
@@ -285,6 +285,21 @@ pub enum ResponseResult {
     },
     AgentHistoryRehydrated {
         entry: AgentHistoryEntry,
+        workspace_id: String,
+        tab_id: String,
+        pane_id: String,
+    },
+    AgentHandoffPrepared {
+        ticket: AgentHandoffTicket,
+    },
+    AgentHandoffImported {
+        session: super::AgentSessionInfo,
+        cwd: String,
+        repo_root: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
+    },
+    AgentHandoffLaunched {
         workspace_id: String,
         tab_id: String,
         pane_id: String,

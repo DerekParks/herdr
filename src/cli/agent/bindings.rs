@@ -273,6 +273,7 @@ pub(crate) fn command() -> Command {
         .subcommand(crate::cli::agent_history::history_command())
         .subcommand(crate::cli::agent_history::rehydrate_command())
         .subcommand(crate::cli::agent_history::forget_command())
+        .subcommand(crate::cli::agent_history::steal_command())
 }
 
 pub(crate) fn from_matches(matches: &ArgMatches) -> Result<Operation, ParseError> {

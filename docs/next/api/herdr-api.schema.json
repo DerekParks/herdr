@@ -1228,6 +1228,207 @@
     },
     "request": {
       "$defs": {
+        "AgentHandoffBundle": {
+          "description": "Metadata stored in a handoff checkpoint (`bundle.json` in the meta commit).",
+          "properties": {
+            "branch": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "created_at_ms": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "cwd_rel": {
+              "description": "Agent cwd relative to the repository root (\"\" for the root itself).",
+              "type": "string"
+            },
+            "generation": {
+              "default": 0,
+              "description": "Monotonic per session; ownership claims compare against it.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "head": {
+              "type": "string"
+            },
+            "machine": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "origin_url": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "session": {
+              "$ref": "#/schemas/request/$defs/AgentSessionInfo"
+            },
+            "source_cwd": {
+              "description": "Absolute paths on the source machine, for display and path mapping.",
+              "type": "string"
+            },
+            "source_home": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "source_repo_root": {
+              "type": "string"
+            },
+            "transcript_files": {
+              "default": [],
+              "description": "Transcript file paths inside the checkpoint, relative to `transcript/`.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "version": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "version",
+            "session",
+            "cwd_rel",
+            "source_cwd",
+            "source_repo_root",
+            "head",
+            "created_at_ms"
+          ],
+          "type": "object"
+        },
+        "AgentHandoffImportParams": {
+          "properties": {
+            "allow_dirty": {
+              "default": false,
+              "description": "Apply even if the target checkout has uncommitted changes.",
+              "type": "boolean"
+            },
+            "overwrite_transcript": {
+              "default": false,
+              "description": "Replace a newer or diverged local transcript copy.",
+              "type": "boolean"
+            },
+            "source": {
+              "description": "Git URL this machine can fetch the checkpoint ref from, for example\n`desktop:/home/me/projects/app` over SSH.",
+              "type": "string"
+            },
+            "ticket": {
+              "$ref": "#/schemas/request/$defs/AgentHandoffTicket"
+            }
+          },
+          "required": [
+            "ticket",
+            "source"
+          ],
+          "type": "object"
+        },
+        "AgentHandoffLaunchParams": {
+          "properties": {
+            "cwd": {
+              "type": "string"
+            },
+            "focus": {
+              "default": true,
+              "type": "boolean"
+            },
+            "session": {
+              "$ref": "#/schemas/request/$defs/AgentSessionInfo"
+            },
+            "workspace_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "session",
+            "cwd"
+          ],
+          "type": "object"
+        },
+        "AgentHandoffPrepareParams": {
+          "properties": {
+            "force": {
+              "default": false,
+              "description": "Checkpoint even if the agent is mid-turn.",
+              "type": "boolean"
+            },
+            "target": {
+              "description": "Agent pane id or agent name.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "target"
+          ],
+          "type": "object"
+        },
+        "AgentHandoffReleaseParams": {
+          "properties": {
+            "pane_id": {
+              "type": "string"
+            },
+            "ref_name": {
+              "description": "The checkpoint the session was handed off with; guards against\nreleasing a pane that started a different session meanwhile.",
+              "type": "string"
+            },
+            "to": {
+              "description": "Display name of the receiving machine, recorded in history.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "pane_id",
+            "ref_name"
+          ],
+          "type": "object"
+        },
+        "AgentHandoffTicket": {
+          "description": "Everything a target machine needs to fetch and resume a checkpoint.",
+          "properties": {
+            "bundle": {
+              "$ref": "#/schemas/request/$defs/AgentHandoffBundle"
+            },
+            "meta_commit": {
+              "type": "string"
+            },
+            "pane_id": {
+              "type": "string"
+            },
+            "ref_name": {
+              "type": "string"
+            },
+            "repo_root": {
+              "description": "Repository root on the source machine (fetch path for peer transfer).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "pane_id",
+            "ref_name",
+            "meta_commit",
+            "repo_root",
+            "bundle"
+          ],
+          "type": "object"
+        },
         "AgentHistoryRehydrateParams": {
           "properties": {
             "focus": {
@@ -1370,6 +1571,36 @@
             "keys"
           ],
           "type": "object"
+        },
+        "AgentSessionInfo": {
+          "properties": {
+            "agent": {
+              "type": "string"
+            },
+            "kind": {
+              "$ref": "#/schemas/request/$defs/AgentSessionRefKind"
+            },
+            "source": {
+              "type": "string"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "source",
+            "agent",
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        "AgentSessionRefKind": {
+          "enum": [
+            "id",
+            "path"
+          ],
+          "type": "string"
         },
         "AgentStartParams": {
           "properties": {
@@ -6393,6 +6624,70 @@
             "params"
           ],
           "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.handoff.prepare",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/AgentHandoffPrepareParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.handoff.import",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/AgentHandoffImportParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.handoff.release",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/AgentHandoffReleaseParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.handoff.launch",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/AgentHandoffLaunchParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
         }
       ],
       "properties": {
@@ -6621,6 +6916,116 @@
     },
     "success_response": {
       "$defs": {
+        "AgentHandoffBundle": {
+          "description": "Metadata stored in a handoff checkpoint (`bundle.json` in the meta commit).",
+          "properties": {
+            "branch": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "created_at_ms": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "cwd_rel": {
+              "description": "Agent cwd relative to the repository root (\"\" for the root itself).",
+              "type": "string"
+            },
+            "generation": {
+              "default": 0,
+              "description": "Monotonic per session; ownership claims compare against it.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "head": {
+              "type": "string"
+            },
+            "machine": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "origin_url": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "session": {
+              "$ref": "#/schemas/success_response/$defs/AgentSessionInfo"
+            },
+            "source_cwd": {
+              "description": "Absolute paths on the source machine, for display and path mapping.",
+              "type": "string"
+            },
+            "source_home": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "source_repo_root": {
+              "type": "string"
+            },
+            "transcript_files": {
+              "default": [],
+              "description": "Transcript file paths inside the checkpoint, relative to `transcript/`.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "version": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "version",
+            "session",
+            "cwd_rel",
+            "source_cwd",
+            "source_repo_root",
+            "head",
+            "created_at_ms"
+          ],
+          "type": "object"
+        },
+        "AgentHandoffTicket": {
+          "description": "Everything a target machine needs to fetch and resume a checkpoint.",
+          "properties": {
+            "bundle": {
+              "$ref": "#/schemas/success_response/$defs/AgentHandoffBundle"
+            },
+            "meta_commit": {
+              "type": "string"
+            },
+            "pane_id": {
+              "type": "string"
+            },
+            "ref_name": {
+              "type": "string"
+            },
+            "repo_root": {
+              "description": "Repository root on the source machine (fetch path for peer transfer).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "pane_id",
+            "ref_name",
+            "meta_commit",
+            "repo_root",
+            "bundle"
+          ],
+          "type": "object"
+        },
         "AgentHistoryEndReason": {
           "description": "Why a tracked agent session left the live set.",
           "oneOf": [
@@ -6642,6 +7047,11 @@
             {
               "const": "server_stopped",
               "description": "The server stopped while the session was live.",
+              "type": "string"
+            },
+            {
+              "const": "handed_off",
+              "description": "The session was moved to another machine.",
               "type": "string"
             },
             {
@@ -6671,6 +7081,13 @@
             "id": {
               "description": "Stable id derived from the session identity; pass it to rehydrate or forget.",
               "type": "string"
+            },
+            "moved_to": {
+              "description": "For `handed_off`, the machine that took the session.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "reason": {
               "$ref": "#/schemas/success_response/$defs/AgentHistoryEndReason"
@@ -10630,6 +11047,76 @@
               "required": [
                 "type",
                 "entry",
+                "workspace_id",
+                "tab_id",
+                "pane_id"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "ticket": {
+                  "$ref": "#/schemas/success_response/$defs/AgentHandoffTicket"
+                },
+                "type": {
+                  "const": "agent_handoff_prepared",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "ticket"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "branch": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "cwd": {
+                  "type": "string"
+                },
+                "repo_root": {
+                  "type": "string"
+                },
+                "session": {
+                  "$ref": "#/schemas/success_response/$defs/AgentSessionInfo"
+                },
+                "type": {
+                  "const": "agent_handoff_imported",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "session",
+                "cwd",
+                "repo_root"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "pane_id": {
+                  "type": "string"
+                },
+                "tab_id": {
+                  "type": "string"
+                },
+                "type": {
+                  "const": "agent_handoff_launched",
+                  "type": "string"
+                },
+                "workspace_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
                 "workspace_id",
                 "tab_id",
                 "pane_id"

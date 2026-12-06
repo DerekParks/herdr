@@ -151,6 +151,10 @@ operations::define_operations! {
     AgentHistoryList(EmptyParams) => "agent.history.list", false, false;
     AgentHistoryForget(AgentHistoryTarget) => "agent.history.forget", false, false;
     AgentHistoryRehydrate(AgentHistoryRehydrateParams) => "agent.history.rehydrate", true, false;
+    AgentHandoffPrepare(AgentHandoffPrepareParams) => "agent.handoff.prepare", false, false;
+    AgentHandoffImport(AgentHandoffImportParams) => "agent.handoff.import", false, false;
+    AgentHandoffRelease(AgentHandoffReleaseParams) => "agent.handoff.release", true, false;
+    AgentHandoffLaunch(AgentHandoffLaunchParams) => "agent.handoff.launch", true, false;
 }
 
 #[cfg(test)]

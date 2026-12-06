@@ -46,6 +46,8 @@ pub(crate) struct AgentSessionHistory {
     dirty: bool,
     /// Set once the server is stopping; later observations are ignored.
     stopped: bool,
+    /// Terminals being released to another machine, with its display name.
+    handoffs: HashMap<TerminalId, String>,
 }
 
 pub(crate) fn history_entry_id(session: &AgentSessionInfo) -> String {
@@ -106,7 +108,7 @@ impl AgentSessionHistory {
             (Some(_), Some(observation)) => {
                 if let Some(old) = self.live.remove(terminal_id) {
                     if old.confirmed {
-                        self.push_ended(old, AgentHistoryEndReason::Replaced, now_ms);
+                        self.push_ended(old, AgentHistoryEndReason::Replaced, None, now_ms);
                     }
                 }
                 self.start_live(terminal_id.clone(), observation, reported, now_ms);
@@ -115,7 +117,9 @@ impl AgentSessionHistory {
                 if let Some(old) = self.live.remove(terminal_id) {
                     // An unconfirmed record that exits is a resume that never
                     // took hold; returning it to history keeps it recoverable.
-                    self.push_ended(old, AgentHistoryEndReason::Exited, now_ms);
+                    let (reason, moved_to) =
+                        self.end_reason(terminal_id, AgentHistoryEndReason::Exited);
+                    self.push_ended(old, reason, moved_to, now_ms);
                 }
             }
         }
@@ -126,7 +130,26 @@ impl AgentSessionHistory {
             return;
         }
         if let Some(old) = self.live.remove(terminal_id) {
-            self.push_ended(old, AgentHistoryEndReason::PaneClosed, now_ms);
+            let (reason, moved_to) =
+                self.end_reason(terminal_id, AgentHistoryEndReason::PaneClosed);
+            self.push_ended(old, reason, moved_to, now_ms);
+        }
+        self.handoffs.remove(terminal_id);
+    }
+
+    /// The next end of this terminal's session is a handoff to `to`.
+    pub(crate) fn mark_handed_off(&mut self, terminal_id: &TerminalId, to: String) {
+        self.handoffs.insert(terminal_id.clone(), to);
+    }
+
+    fn end_reason(
+        &mut self,
+        terminal_id: &TerminalId,
+        default: AgentHistoryEndReason,
+    ) -> (AgentHistoryEndReason, Option<String>) {
+        match self.handoffs.remove(terminal_id) {
+            Some(to) => (AgentHistoryEndReason::HandedOff, Some(to)),
+            None => (default, None),
         }
     }
 
@@ -157,7 +180,7 @@ impl AgentSessionHistory {
         let live: Vec<_> = self.live.drain().map(|(_, record)| record).collect();
         // Recorded while live is empty, so `push_ended` cannot skip them.
         for record in live {
-            self.push_ended(record, AgentHistoryEndReason::ServerStopped, now_ms);
+            self.push_ended(record, AgentHistoryEndReason::ServerStopped, None, now_ms);
         }
     }
 
@@ -228,7 +251,13 @@ impl AgentSessionHistory {
         self.dirty |= self.entries.len() != before;
     }
 
-    fn push_ended(&mut self, record: LiveRecord, reason: AgentHistoryEndReason, now_ms: u64) {
+    fn push_ended(
+        &mut self,
+        record: LiveRecord,
+        reason: AgentHistoryEndReason,
+        moved_to: Option<String>,
+        now_ms: u64,
+    ) {
         // The same session may already be live in another pane; it has not ended.
         if self.is_live(&record.observation.session) {
             return;
@@ -254,6 +283,7 @@ impl AgentSessionHistory {
             started_at_ms: record.started_at_ms,
             ended_at_ms: now_ms,
             reason,
+            moved_to,
         });
         self.entries.truncate(HISTORY_CAPACITY);
         self.dirty = true;
@@ -423,6 +453,39 @@ mod tests {
         history.server_stopping(5);
         let reasons: Vec<_> = history.entries().map(|e| e.reason).collect();
         assert_eq!(reasons, vec![AgentHistoryEndReason::ServerStopped]);
+    }
+
+    #[test]
+    fn handed_off_sessions_record_destination_on_exit_or_close() {
+        let mut history = AgentSessionHistory::default();
+        let a = terminal("t1");
+        let b = terminal("t2");
+        history.observe(&a, Some(observation("a")), true, 1);
+        history.observe(&b, Some(observation("b")), true, 1);
+        history.mark_handed_off(&a, "laptop".into());
+        history.mark_handed_off(&b, "homelab".into());
+        history.observe(&a, None, false, 2); // agent killed first
+        history.terminal_removed(&a, 3);
+        history.terminal_removed(&b, 3); // pane closed first
+        let got: Vec<_> = history
+            .entries()
+            .map(|e| (e.session.value.clone(), e.reason, e.moved_to.clone()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (
+                    "b".into(),
+                    AgentHistoryEndReason::HandedOff,
+                    Some("homelab".into())
+                ),
+                (
+                    "a".into(),
+                    AgentHistoryEndReason::HandedOff,
+                    Some("laptop".into())
+                ),
+            ]
+        );
     }
 
     #[test]

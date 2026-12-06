@@ -177,6 +177,8 @@ mod tests {
             "agent.view.set",
             "agent.view.clear",
             "agent.focus",
+            "agent.handoff.launch",
+            "agent.handoff.release",
             "agent.history.rehydrate",
             "agent.start",
             "agent.prompt",

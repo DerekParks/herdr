@@ -16,6 +16,8 @@ pub enum AgentHistoryEndReason {
     PaneClosed,
     /// The server stopped while the session was live.
     ServerStopped,
+    /// The session was moved to another machine.
+    HandedOff,
     /// A reason written by a newer server.
     #[serde(other)]
     Unknown,
@@ -40,6 +42,9 @@ pub struct AgentHistoryEntry {
     /// Unix milliseconds when the session left the live set.
     pub ended_at_ms: u64,
     pub reason: AgentHistoryEndReason,
+    /// For `handed_off`, the machine that took the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_to: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -56,6 +61,89 @@ pub struct AgentHistoryRehydrateParams {
     pub id: String,
     /// Workspace for the new tab. Defaults to a workspace already containing
     /// the session's directory, then the active workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
+    #[serde(default = "default_true")]
+    pub focus: bool,
+}
+
+/// Metadata stored in a handoff checkpoint (`bundle.json` in the meta commit).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AgentHandoffBundle {
+    pub version: u32,
+    pub session: AgentSessionInfo,
+    /// Agent cwd relative to the repository root ("" for the root itself).
+    pub cwd_rel: String,
+    /// Absolute paths on the source machine, for display and path mapping.
+    pub source_cwd: String,
+    pub source_repo_root: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_home: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    pub head: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    pub created_at_ms: u64,
+    /// Monotonic per session; ownership claims compare against it.
+    #[serde(default)]
+    pub generation: u64,
+    /// Transcript file paths inside the checkpoint, relative to `transcript/`.
+    #[serde(default)]
+    pub transcript_files: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AgentHandoffPrepareParams {
+    /// Agent pane id or agent name.
+    pub target: String,
+    /// Checkpoint even if the agent is mid-turn.
+    #[serde(default)]
+    pub force: bool,
+}
+
+/// Everything a target machine needs to fetch and resume a checkpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AgentHandoffTicket {
+    pub pane_id: String,
+    pub ref_name: String,
+    pub meta_commit: String,
+    /// Repository root on the source machine (fetch path for peer transfer).
+    pub repo_root: String,
+    pub bundle: AgentHandoffBundle,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AgentHandoffImportParams {
+    pub ticket: AgentHandoffTicket,
+    /// Git URL this machine can fetch the checkpoint ref from, for example
+    /// `desktop:/home/me/projects/app` over SSH.
+    pub source: String,
+    /// Apply even if the target checkout has uncommitted changes.
+    #[serde(default)]
+    pub allow_dirty: bool,
+    /// Replace a newer or diverged local transcript copy.
+    #[serde(default)]
+    pub overwrite_transcript: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AgentHandoffReleaseParams {
+    pub pane_id: String,
+    /// The checkpoint the session was handed off with; guards against
+    /// releasing a pane that started a different session meanwhile.
+    pub ref_name: String,
+    /// Display name of the receiving machine, recorded in history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AgentHandoffLaunchParams {
+    pub session: AgentSessionInfo,
+    pub cwd: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_id: Option<String>,
     #[serde(default = "default_true")]
