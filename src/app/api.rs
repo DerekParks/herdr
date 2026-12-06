@@ -1170,6 +1170,13 @@ impl App {
                     "agent.handoff.prepare/import are handled asynchronously by the server",
                 );
             }
+            Method::AgentHandoffMirrorList(_) | Method::AgentHandoffPickup(_) => {
+                return responses::encode_error(
+                    request.id,
+                    "invalid_request",
+                    "agent.handoff.mirror_list/pickup are handled asynchronously by the server",
+                );
+            }
             Method::AgentHandoffConflicts(_) => {
                 return self.handoff_conflicts_response(request.id);
             }

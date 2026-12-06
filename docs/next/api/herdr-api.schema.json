@@ -1370,6 +1370,26 @@
           ],
           "type": "object"
         },
+        "AgentHandoffPickupParams": {
+          "properties": {
+            "focus": {
+              "default": true,
+              "type": "boolean"
+            },
+            "key": {
+              "type": "string"
+            },
+            "repo_root": {
+              "description": "Checkout on this machine, from `agent.handoff.mirror_list`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "key",
+            "repo_root"
+          ],
+          "type": "object"
+        },
         "AgentHandoffPrepareParams": {
           "properties": {
             "force": {
@@ -6775,6 +6795,38 @@
             "params"
           ],
           "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.handoff.mirror_list",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/EmptyParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.handoff.pickup",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/AgentHandoffPickupParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
         }
       ],
       "properties": {
@@ -7120,6 +7172,44 @@
             "claimed_by",
             "claimed_at_ms",
             "frozen"
+          ],
+          "type": "object"
+        },
+        "AgentHandoffMirrorEntry": {
+          "description": "A checkpoint another machine pushed to the handoff mirror.",
+          "properties": {
+            "agent": {
+              "type": "string"
+            },
+            "created_at_ms": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "key": {
+              "type": "string"
+            },
+            "machine": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "repo_root": {
+              "description": "The matching checkout on this machine.",
+              "type": "string"
+            },
+            "source_cwd": {
+              "description": "The agent's directory on the machine that pushed it.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "key",
+            "agent",
+            "created_at_ms",
+            "source_cwd",
+            "repo_root"
           ],
           "type": "object"
         },
@@ -11246,6 +11336,25 @@
                 "workspace_id",
                 "tab_id",
                 "pane_id"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "entries": {
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/AgentHandoffMirrorEntry"
+                  },
+                  "type": "array"
+                },
+                "type": {
+                  "const": "agent_handoff_mirror",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "entries"
               ],
               "type": "object"
             },

@@ -158,6 +158,8 @@ operations::define_operations! {
     AgentHandoffSync(EmptyParams) => "agent.handoff.sync", false, false;
     AgentHandoffConflicts(AgentHandoffConflictsParams) => "agent.handoff.conflicts", false, true;
     AgentHandoffResolve(AgentHandoffResolveParams) => "agent.handoff.resolve", true, true;
+    AgentHandoffMirrorList(EmptyParams) => "agent.handoff.mirror_list", false, true;
+    AgentHandoffPickup(AgentHandoffPickupParams) => "agent.handoff.pickup", true, true;
 }
 
 #[cfg(test)]

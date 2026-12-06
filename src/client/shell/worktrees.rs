@@ -12,15 +12,18 @@ fn agent_history_label(entry: &crate::api::schema::AgentHistoryEntry) -> String 
     }
 }
 
-fn agent_history_status(entry: &crate::api::schema::AgentHistoryEntry, now_ms: u64) -> String {
-    use crate::api::schema::AgentHistoryEndReason as Reason;
-    let secs = now_ms.saturating_sub(entry.ended_at_ms) / 1000;
-    let age = match secs {
+fn compact_age(secs: u64) -> String {
+    match secs {
         0..=59 => format!("{secs}s"),
         60..=3599 => format!("{}m", secs / 60),
         3600..=86_399 => format!("{}h", secs / 3600),
         _ => format!("{}d", secs / 86_400),
-    };
+    }
+}
+
+fn agent_history_status(entry: &crate::api::schema::AgentHistoryEntry, now_ms: u64) -> String {
+    use crate::api::schema::AgentHistoryEndReason as Reason;
+    let age = compact_age(now_ms.saturating_sub(entry.ended_at_ms) / 1000);
     let reason = match (entry.reason, entry.moved_to.as_deref()) {
         (Reason::HandedOff, Some(to)) => format!("moved to {to}"),
         (Reason::HandedOff, None) => "moved".into(),
@@ -349,18 +352,29 @@ impl ClientShellState {
         let workspace_id = open.source_workspace_id.clone();
         let path = entry.path.clone();
         let history_id = entry.history_id.clone();
+        let mirror_repo = entry.mirror_repo.clone();
         open.selected = index;
         open.opening = true;
         open.error = None;
         if let Some(id) = history_id {
-            if !self.push_endpoint_method_with_kind(
-                crate::api::schema::Method::AgentHistoryRehydrate(
+            let method = match mirror_repo {
+                Some(repo_root) => crate::api::schema::Method::AgentHandoffPickup(
+                    crate::api::schema::AgentHandoffPickupParams {
+                        key: id,
+                        repo_root,
+                        focus: false,
+                    },
+                ),
+                None => crate::api::schema::Method::AgentHistoryRehydrate(
                     crate::api::schema::AgentHistoryRehydrateParams {
                         id,
                         workspace_id: None,
                         focus: false,
                     },
                 ),
+            };
+            if !self.push_endpoint_method_with_kind(
+                method,
                 PendingEndpointKind::AgentResume,
                 outcome,
             ) {
@@ -418,6 +432,21 @@ impl ClientShellState {
         outcome.repaint = true;
     }
 
+    fn open_agent_resume_picker(&mut self, entries: Vec<ClientWorktreeOpenEntry>) {
+        self.overlay = Some(ClientShellOverlay::WorktreeOpen(
+            ClientWorktreeOpenOverlay {
+                source_workspace_id: String::new(),
+                entries,
+                selected: 0,
+                query: TextEditor::default(),
+                search_focused: false,
+                error: None,
+                opening: false,
+                agent_history: true,
+            },
+        ));
+    }
+
     pub(super) fn handle_worktree_endpoint_result(
         &mut self,
         kind: PendingEndpointKind,
@@ -471,6 +500,7 @@ impl ClientShellState {
                             label,
                             history_id: None,
                             status: None,
+                            mirror_repo: None,
                         }
                     })
                     .collect::<Vec<_>>();
@@ -508,24 +538,79 @@ impl ClientShellState {
                         is_linked_worktree: false,
                         is_detached: false,
                         open_workspace_id: None,
+                        mirror_repo: None,
                     })
                     .collect::<Vec<_>>();
-                if entries.is_empty() {
-                    self.set_endpoint_error("No ended agent sessions to resume on this machine.");
-                } else {
-                    self.overlay = Some(ClientShellOverlay::WorktreeOpen(
-                        ClientWorktreeOpenOverlay {
-                            source_workspace_id: String::new(),
-                            entries,
-                            selected: 0,
-                            query: TextEditor::default(),
-                            search_focused: false,
-                            error: None,
-                            opening: false,
-                            agent_history: true,
-                        },
-                    ));
+                if !entries.is_empty() {
+                    self.open_agent_resume_picker(entries);
                 }
+                // Then look for sessions other machines checkpointed to the mirror.
+                self.push_endpoint_method_with_kind(
+                    crate::api::schema::Method::AgentHandoffMirrorList(
+                        crate::api::schema::EmptyParams::default(),
+                    ),
+                    PendingEndpointKind::AgentMirrorList,
+                    outcome,
+                );
+                true
+            }
+            (
+                PendingEndpointKind::AgentMirrorList,
+                Ok(ResponseResult::AgentHandoffMirror { entries }),
+            ) => {
+                let now = crate::agent_handoff::now_ms();
+                let entries: Vec<_> = entries
+                    .into_iter()
+                    .map(|entry| {
+                        let machine = entry.machine.unwrap_or_else(|| "another machine".into());
+                        let secs = now.saturating_sub(entry.created_at_ms) / 1000;
+                        ClientWorktreeOpenEntry {
+                            label: format!("{} · from {machine}", entry.agent),
+                            status: Some(format!("{machine} · {} ago ", compact_age(secs))),
+                            history_id: Some(entry.key),
+                            path: entry.source_cwd,
+                            branch: None,
+                            is_linked_worktree: false,
+                            is_detached: false,
+                            open_workspace_id: None,
+                            mirror_repo: Some(entry.repo_root),
+                        }
+                    })
+                    .collect();
+                match self.overlay.as_mut() {
+                    Some(ClientShellOverlay::WorktreeOpen(open)) if open.agent_history => {
+                        open.entries.extend(entries);
+                    }
+                    None if !entries.is_empty() => self.open_agent_resume_picker(entries),
+                    None => self.set_endpoint_error("No ended agent sessions to resume."),
+                    _ => {}
+                }
+                true
+            }
+            (PendingEndpointKind::AgentMirrorList, Err(error)) => {
+                if self.overlay.is_none() {
+                    if error.code.as_deref() == Some("mirror_not_configured") {
+                        self.set_endpoint_error(
+                            "No ended agent sessions to resume on this machine.",
+                        );
+                    } else {
+                        self.set_endpoint_error(format!(
+                            "No ended agent sessions here, and the handoff mirror is unavailable: {}",
+                            error.message
+                        ));
+                    }
+                }
+                true
+            }
+            (
+                PendingEndpointKind::AgentResume,
+                Ok(ResponseResult::AgentHandoffLaunched { tab_id, .. }),
+            ) => {
+                self.overlay = None;
+                self.push_endpoint_method(
+                    crate::api::schema::Method::TabFocus(crate::api::schema::TabTarget { tab_id }),
+                    outcome,
+                );
                 true
             }
             (

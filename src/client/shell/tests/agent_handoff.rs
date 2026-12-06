@@ -137,11 +137,23 @@ fn resume_agent_with_empty_history_reports_instead_of_opening() {
     state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());
     let request_id = open_resume_picker(&mut state);
-    state.handle_endpoint_result(
+    let (_, actions) = state.handle_endpoint_result(
         "boot-1",
         &request_id,
         Ok(crate::api::schema::ResponseResult::AgentHistory {
             entries: Vec::new(),
+        }),
+    );
+    let [ClientShellAction::Endpoint { request, .. }] = &actions[..] else {
+        panic!("mirror listing");
+    };
+    let request_id = request.id.clone();
+    state.handle_endpoint_result(
+        "boot-1",
+        &request_id,
+        Err(ClientShellEndpointError {
+            code: Some("mirror_not_configured".into()),
+            message: "no handoff mirror configured".into(),
         }),
     );
     assert!(state.overlay.is_none());
@@ -257,4 +269,74 @@ fn no_conflicts_means_no_prompt() {
         }),
     );
     assert!(state.overlay.is_none());
+}
+
+#[test]
+fn resume_picker_appends_mirrored_sessions_and_picks_them_up() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    let request_id = open_resume_picker(&mut state);
+    let (_, actions) = state.handle_endpoint_result(
+        "boot-1",
+        &request_id,
+        Ok(crate::api::schema::ResponseResult::AgentHistory {
+            entries: Vec::new(),
+        }),
+    );
+    assert!(
+        state.overlay.is_none(),
+        "empty history waits for the mirror"
+    );
+    let [ClientShellAction::Endpoint { request, .. }] = &actions[..] else {
+        panic!("history is followed by a mirror listing");
+    };
+    assert!(matches!(
+        request.method,
+        crate::api::schema::Method::AgentHandoffMirrorList(_)
+    ));
+    let request_id = request.id.clone();
+    state.handle_endpoint_result(
+        "boot-1",
+        &request_id,
+        Ok(crate::api::schema::ResponseResult::AgentHandoffMirror {
+            entries: vec![crate::api::schema::AgentHandoffMirrorEntry {
+                key: "claude-cccc".into(),
+                agent: "claude".into(),
+                machine: Some("desktop".into()),
+                created_at_ms: crate::agent_handoff::now_ms().saturating_sub(300_000),
+                source_cwd: "/home/me/projects/app".into(),
+                repo_root: "/home/me/projects/app".into(),
+            }],
+        }),
+    );
+    let text = screen_text(&mut state);
+    assert!(text.contains("claude · from desktop"), "{text}");
+    assert!(text.contains("desktop · 5m ago"));
+
+    let pick = state.handle_input_bytes(b"\r");
+    let [ClientShellAction::Endpoint { request, .. }] = &pick.actions[..] else {
+        panic!("a mirrored session is picked up through the endpoint API");
+    };
+    assert!(matches!(
+        &request.method,
+        crate::api::schema::Method::AgentHandoffPickup(params)
+            if params.key == "claude-cccc" && params.repo_root == "/home/me/projects/app" && !params.focus
+    ));
+    let request_id = request.id.clone();
+    let (_, actions) = state.handle_endpoint_result(
+        "boot-1",
+        &request_id,
+        Ok(crate::api::schema::ResponseResult::AgentHandoffLaunched {
+            workspace_id: "w1".into(),
+            tab_id: "w1:t9".into(),
+            pane_id: "w1:p9".into(),
+        }),
+    );
+    assert!(state.overlay.is_none());
+    assert!(matches!(
+        &actions[..],
+        [ClientShellAction::Endpoint { request, .. }]
+            if matches!(&request.method, crate::api::schema::Method::TabFocus(t) if t.tab_id == "w1:t9")
+    ));
 }

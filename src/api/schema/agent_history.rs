@@ -185,3 +185,26 @@ pub struct AgentHandoffResolveParams {
     pub key: String,
     pub action: AgentHandoffResolution,
 }
+
+/// A checkpoint another machine pushed to the handoff mirror.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AgentHandoffMirrorEntry {
+    pub key: String,
+    pub agent: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    pub created_at_ms: u64,
+    /// The agent's directory on the machine that pushed it.
+    pub source_cwd: String,
+    /// The matching checkout on this machine.
+    pub repo_root: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AgentHandoffPickupParams {
+    pub key: String,
+    /// Checkout on this machine, from `agent.handoff.mirror_list`.
+    pub repo_root: String,
+    #[serde(default = "default_true")]
+    pub focus: bool,
+}

@@ -5700,3 +5700,9 @@ mod tests {
 pub(crate) fn set_process_group_frozen(_pgid: u32, _frozen: bool) -> std::io::Result<()> {
     Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
 }
+
+/// Fork: descendants outside the pane session; pane shutdown already covers
+/// the process tree here.
+pub fn process_descendants(_root: u32) -> Vec<u32> {
+    Vec::new()
+}

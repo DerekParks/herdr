@@ -183,13 +183,16 @@ impl App {
                 .clone()
                 .unwrap_or_else(|| "another machine".into()),
         );
-        match self.close_pane(
+        let escaped = self.escaped_background_processes(&terminal_id);
+        let closed = self.close_pane(
             id.clone(),
             &PaneTarget {
                 pane_id: params.pane_id,
             },
-        ) {
+        );
+        match closed {
             Ok(()) => {
+                reap_processes(escaped);
                 self.flush_agent_session_history();
                 encode_success(id, ResponseResult::Ok {})
             }
@@ -472,6 +475,22 @@ fn repo_search_roots(home: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Terminate, then kill, processes the pane close did not reach.
+fn reap_processes(pids: Vec<u32>) {
+    if pids.is_empty() {
+        return;
+    }
+    tracing::info!(
+        count = pids.len(),
+        "ending background processes left by a handed-off agent"
+    );
+    spawn_named("herdr-handoff-reap", move || {
+        crate::platform::signal_processes(&pids, crate::platform::Signal::Terminate);
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        crate::platform::signal_processes(&pids, crate::platform::Signal::Kill);
+    });
+}
+
 fn spawn_named(name: &str, job: impl FnOnce() + Send + 'static) {
     if let Err(err) = std::thread::Builder::new().name(name.into()).spawn(job) {
         tracing::warn!(err = %err, "failed to spawn handoff worker");
@@ -547,6 +566,25 @@ impl App {
             self.state.agent_session_history.conflicts.add(conflict);
         }
         changed
+    }
+
+    /// Descendants of the pane that left its session (setsid, daemons).
+    /// Closing a pane ends its session; these would survive the handoff.
+    fn escaped_background_processes(&self, terminal_id: &crate::terminal::TerminalId) -> Vec<u32> {
+        let Some(child) = self
+            .terminal_runtimes
+            .get(terminal_id)
+            .and_then(|runtime| runtime.child_pid())
+        else {
+            return Vec::new();
+        };
+        let session: std::collections::HashSet<u32> = crate::platform::session_processes(child)
+            .into_iter()
+            .collect();
+        crate::platform::process_descendants(child)
+            .into_iter()
+            .filter(|pid| !session.contains(pid))
+            .collect()
     }
 
     fn public_pane_of_terminal(&self, terminal_id: &crate::terminal::TerminalId) -> Option<String> {
@@ -678,12 +716,168 @@ impl App {
         self.state
             .agent_session_history
             .mark_handed_off(&conflict.terminal_id, conflict.claim.machine.clone());
+        let escaped = self.escaped_background_processes(&conflict.terminal_id);
         match self.close_pane(id.clone(), &PaneTarget { pane_id }) {
             Ok(()) => {
+                reap_processes(escaped);
                 self.flush_agent_session_history();
                 encode_success(id, ResponseResult::Ok {})
             }
             Err(response) => response,
         }
+    }
+}
+
+/// Checkpoints other machines pushed for the repositories in `roots`,
+/// newest first, skipping this machine's own.
+pub(crate) fn list_mirror(
+    remote: &str,
+    roots: &[PathBuf],
+) -> Result<Vec<crate::api::schema::AgentHandoffMirrorEntry>, String> {
+    let me = crate::agent_handoff::machine_name();
+    let mut entries = Vec::new();
+    let mut errors = Vec::new();
+    for root in roots {
+        match crate::agent_handoff::mirror::fetch_checkpoints(remote, root) {
+            Ok((_, found)) => entries.extend(found.into_iter().filter_map(|checkpoint| {
+                let ours = match (&checkpoint.bundle.machine, &me) {
+                    (Some(theirs), Some(me)) => theirs.eq_ignore_ascii_case(me),
+                    _ => false,
+                };
+                (!ours).then(|| crate::api::schema::AgentHandoffMirrorEntry {
+                    key: checkpoint
+                        .ref_name
+                        .strip_prefix(checkpoint::REF_PREFIX)
+                        .unwrap_or(&checkpoint.ref_name)
+                        .to_string(),
+                    agent: checkpoint.bundle.session.agent.clone(),
+                    machine: checkpoint.bundle.machine.clone(),
+                    created_at_ms: checkpoint.bundle.created_at_ms,
+                    source_cwd: checkpoint.bundle.source_cwd.clone(),
+                    repo_root: root.to_string_lossy().into_owned(),
+                })
+            })),
+            Err(err) if err.starts_with("no checkpoints") => {}
+            Err(err) => errors.push(err),
+        }
+    }
+    if entries.is_empty() && !errors.is_empty() {
+        return Err(errors.join("; "));
+    }
+    entries.sort_by_key(|entry| std::cmp::Reverse(entry.created_at_ms));
+    Ok(entries)
+}
+
+/// Fetch and import mirrored checkpoint `key` into `repo_root`; returns
+/// what launching and claiming it need.
+pub(crate) fn import_from_mirror(
+    remote: &str,
+    repo_root: &Path,
+    key: &str,
+) -> Result<MirrorImport, (&'static str, String)> {
+    let (url, found) = crate::agent_handoff::mirror::fetch_checkpoints(remote, repo_root)
+        .map_err(|err| ("mirror_unreachable", err))?;
+    let checkpoint = found
+        .into_iter()
+        .find(|c| c.ref_name == checkpoint::ref_name(key))
+        .ok_or_else(|| {
+            (
+                "checkpoint_not_found",
+                format!("{key} is no longer in the mirror"),
+            )
+        })?;
+    let params = AgentHandoffImportParams {
+        ticket: AgentHandoffTicket {
+            pane_id: String::new(),
+            ref_name: checkpoint.ref_name.clone(),
+            meta_commit: checkpoint.meta_commit.clone(),
+            repo_root: checkpoint.bundle.source_repo_root.clone(),
+            bundle: checkpoint.bundle.clone(),
+        },
+        source: url.clone(),
+        allow_dirty: false,
+        overwrite_transcript: false,
+    };
+    let (session, cwd, repo_root, _) = import_checkpoint(&params)?;
+    Ok(MirrorImport {
+        session,
+        cwd,
+        repo_root,
+        mirror_url: url,
+        key: key.to_string(),
+        from_machine: checkpoint.bundle.machine,
+        from_generation: checkpoint.bundle.generation,
+    })
+}
+
+#[derive(Debug)]
+pub(crate) struct MirrorImport {
+    pub session: crate::api::schema::AgentSessionInfo,
+    pub cwd: PathBuf,
+    pub repo_root: PathBuf,
+    pub mirror_url: String,
+    pub key: String,
+    pub from_machine: Option<String>,
+    pub from_generation: u64,
+}
+
+impl App {
+    /// Git checkouts this server has open, for mirror listing.
+    pub(crate) fn open_repo_roots(&self) -> Vec<PathBuf> {
+        let mut roots = std::collections::BTreeSet::new();
+        for terminal in self.state.terminals.values() {
+            if let Some(root) = crate::agent_handoff::git::Git::new(&terminal.cwd)
+                .probe(&["rev-parse", "--show-toplevel"])
+            {
+                roots.insert(PathBuf::from(root));
+            }
+        }
+        roots.into_iter().collect()
+    }
+
+    /// Launch an imported mirror checkpoint and record the pickup claim.
+    pub(crate) fn finish_mirror_pickup(
+        &mut self,
+        id: String,
+        import: MirrorImport,
+        focus: bool,
+    ) -> String {
+        let observation = crate::agent_handoff::history::LiveObservation {
+            session: import.session.clone(),
+            cwd: import.cwd.clone(),
+            workspace_label: None,
+            tab_label: None,
+            agent_name: None,
+            title: None,
+        };
+        let launched = match self.launch_resumed_session(observation, None, focus) {
+            Ok(launched) => launched,
+            Err((code, message)) => return encode_error(id, code, message),
+        };
+        let claim = crate::agent_handoff::mirror::Claim {
+            machine: crate::agent_handoff::machine_name()
+                .unwrap_or_else(|| "another machine".into()),
+            from_machine: import.from_machine,
+            from_generation: import.from_generation,
+            taken_at_ms: crate::agent_handoff::now_ms(),
+        };
+        spawn_named("herdr-handoff-claim", move || {
+            if let Err(err) = crate::agent_handoff::mirror::push_claim(
+                &import.repo_root,
+                &import.mirror_url,
+                &import.key,
+                &claim,
+            ) {
+                tracing::warn!(err = %err, "could not record the pickup in the mirror");
+            }
+        });
+        encode_success(
+            id,
+            ResponseResult::AgentHandoffLaunched {
+                workspace_id: launched.workspace_id,
+                tab_id: launched.tab_id,
+                pane_id: launched.pane_id,
+            },
+        )
     }
 }

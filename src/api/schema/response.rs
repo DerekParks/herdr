@@ -304,6 +304,9 @@ pub enum ResponseResult {
         tab_id: String,
         pane_id: String,
     },
+    AgentHandoffMirror {
+        entries: Vec<super::agent_history::AgentHandoffMirrorEntry>,
+    },
     AgentHandoffConflicts {
         conflicts: Vec<super::agent_history::AgentHandoffConflict>,
     },

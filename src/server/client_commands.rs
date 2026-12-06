@@ -272,6 +272,15 @@ mod tests {
             actual.remove("agent.handoff.resolve").as_deref(),
             Some("025db1365d5137587c74ad458ead8a850166578d0092359a0388f19c5a0db358")
         );
+        // Fork: mirrored checkpoints in the resume picker.
+        assert_eq!(
+            actual.remove("agent.handoff.mirror_list").as_deref(),
+            Some("87b4ff2e549ce50fe607a66589672b9d6c53dc24c7e886ea43444a003afdf6c8")
+        );
+        assert_eq!(
+            actual.remove("agent.handoff.pickup").as_deref(),
+            Some("04246f5280e6af9af1ea6013ea178eeeab2ab72da74507be85985c554e290a94")
+        );
 
         assert_eq!(
             actual, expected,

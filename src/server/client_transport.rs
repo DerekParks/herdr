@@ -538,6 +538,13 @@ pub(crate) enum ServerEvent {
     },
     /// Fork: the host resumed; look for sessions picked up elsewhere.
     HostWoke,
+    /// Fork: a mirror checkpoint was imported; launch it and answer.
+    HandoffPickupImported {
+        id: String,
+        respond_to: std::sync::mpsc::Sender<String>,
+        import: Box<crate::app::MirrorImport>,
+        focus: bool,
+    },
     /// Fork: claims fetched from the handoff mirror, optionally answering
     /// an `agent.handoff.conflicts` request.
     HandoffClaims {

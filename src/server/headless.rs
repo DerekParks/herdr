@@ -2689,6 +2689,15 @@ impl HeadlessServer {
                 });
                 false
             }
+            ServerEvent::HandoffPickupImported {
+                id,
+                respond_to,
+                import,
+                focus,
+            } => {
+                let _ = respond_to.send(self.app.finish_mirror_pickup(id, *import, focus));
+                true
+            }
             ServerEvent::HostWoke => {
                 self.start_claim_check(None, 9);
                 false
@@ -3081,6 +3090,14 @@ impl HeadlessServer {
             return changed;
         }
         let alt_screen_read_spec = self.alt_screen_read_spec(&msg.request);
+        if matches!(
+            &msg.request.method,
+            api::schema::Method::AgentHandoffMirrorList(_)
+                | api::schema::Method::AgentHandoffPickup(_)
+        ) {
+            self.start_mirror_request(msg.request, msg.respond_to);
+            return changed;
+        }
         if let api::schema::Method::AgentHandoffConflicts(params) = &msg.request.method {
             if params.check {
                 self.start_claim_check(Some((msg.request.id, msg.respond_to)), 1);

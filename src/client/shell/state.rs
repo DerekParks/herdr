@@ -450,6 +450,9 @@ pub(super) struct ClientWorktreeOpenEntry {
     /// Fork: set for ended agent sessions in the resume picker.
     pub(super) history_id: Option<String>,
     pub(super) status: Option<String>,
+    /// Fork: for a mirrored checkpoint, the local checkout to resume it in
+    /// (`history_id` then holds the checkpoint key).
+    pub(super) mirror_repo: Option<String>,
 }
 
 impl ClientWorktreeOpenEntry {
@@ -662,6 +665,7 @@ pub(super) enum PendingEndpointKind {
     WorktreeOpen,
     /// Fork: list ended agent sessions for the resume picker.
     PrepareAgentResume,
+    AgentMirrorList,
     AgentResume,
     HandoffConflicts,
     HandoffResolve,

@@ -3,6 +3,69 @@
 use super::*;
 
 impl HeadlessServer {
+    /// `agent.handoff.mirror_list` / `agent.handoff.pickup`: network and git
+    /// work happens on a worker; a pickup comes back to launch on the loop.
+    pub(super) fn start_mirror_request(
+        &mut self,
+        request: api::schema::Request,
+        respond_to: std::sync::mpsc::Sender<String>,
+    ) {
+        let Some(remote) = crate::agent_handoff::mirror::HandoffConfig::load().remote else {
+            let _ = respond_to.send(crate::app::encode_api_error(
+                request.id,
+                "mirror_not_configured",
+                format!(
+                    "no handoff mirror configured; set `remote` in {}",
+                    crate::agent_handoff::mirror::HandoffConfig::path().display()
+                ),
+            ));
+            return;
+        };
+        let id = request.id;
+        let events = self.server_event_tx.clone();
+        let job: Box<dyn FnOnce() + Send> = match request.method {
+            api::schema::Method::AgentHandoffMirrorList(_) => {
+                let roots = self.app.open_repo_roots();
+                Box::new(move || {
+                    let response = match crate::app::list_mirror(&remote, &roots) {
+                        Ok(entries) => crate::app::encode_api_success(
+                            id,
+                            api::schema::ResponseResult::AgentHandoffMirror { entries },
+                        ),
+                        Err(err) => crate::app::encode_api_error(id, "mirror_unreachable", err),
+                    };
+                    let _ = respond_to.send(response);
+                })
+            }
+            api::schema::Method::AgentHandoffPickup(params) => Box::new(move || {
+                match crate::app::import_from_mirror(
+                    &remote,
+                    std::path::Path::new(&params.repo_root),
+                    &params.key,
+                ) {
+                    Ok(import) => {
+                        let _ = events.blocking_send(ServerEvent::HandoffPickupImported {
+                            id,
+                            respond_to,
+                            import: Box::new(import),
+                            focus: params.focus,
+                        });
+                    }
+                    Err((code, message)) => {
+                        let _ = respond_to.send(crate::app::encode_api_error(id, code, message));
+                    }
+                }
+            }),
+            _ => return,
+        };
+        if let Err(err) = std::thread::Builder::new()
+            .name("herdr-handoff-mirror".into())
+            .spawn(job)
+        {
+            tracing::warn!(err = %err, "failed to spawn handoff mirror request");
+        }
+    }
+
     /// Fetch claims off the server loop, retrying while the network comes
     /// back after a wake; answers `reply` (an `agent.handoff.conflicts`
     /// request) when given.

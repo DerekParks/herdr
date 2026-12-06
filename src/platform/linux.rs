@@ -1163,6 +1163,49 @@ fn read_wsl_clipboard_image_with_command(
     )
 }
 
+/// Fork: every live descendant of `root` (not `root` itself), including
+/// processes that left its session with setsid. A full /proc scan; only for
+/// one-off cleanup, never per render.
+pub fn process_descendants(root: u32) -> Vec<u32> {
+    let mut children: std::collections::HashMap<u32, Vec<u32>> = Default::default();
+    for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            continue;
+        };
+        let parent = stat
+            .rfind(')')
+            .and_then(|end| stat.get(end + 2..))
+            .and_then(|rest| rest.split_whitespace().nth(1))
+            .and_then(|ppid| ppid.parse::<u32>().ok());
+        if let Some(parent) = parent {
+            children.entry(parent).or_default().push(pid);
+        }
+    }
+    collect_descendants(root, &children)
+}
+
+fn collect_descendants(root: u32, children: &std::collections::HashMap<u32, Vec<u32>>) -> Vec<u32> {
+    let mut found = Vec::new();
+    let mut pending = vec![root];
+    let mut seen = HashSet::from([root]);
+    while let Some(pid) = pending.pop() {
+        for &child in children.get(&pid).into_iter().flatten() {
+            if seen.insert(child) {
+                found.push(child);
+                pending.push(child);
+            }
+        }
+    }
+    found
+}
+
 fn process_session_id(pid: u32) -> Option<i32> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let rest = stat.get(stat.rfind(')')? + 2..)?;
@@ -1174,6 +1217,31 @@ fn process_session_id(pid: u32) -> Option<i32> {
 mod tests {
     use super::*;
     use std::sync::{Mutex, OnceLock};
+
+    #[test]
+    fn descendants_follow_the_parent_chain_and_survive_cycles() {
+        let children = HashMap::from([(1, vec![2, 3]), (2, vec![4]), (4, vec![1]), (9, vec![10])]);
+        let mut found = collect_descendants(1, &children);
+        found.sort_unstable();
+        assert_eq!(found, vec![2, 3, 4]);
+        assert!(collect_descendants(3, &children).is_empty());
+    }
+
+    #[test]
+    fn live_descendants_include_processes_that_left_the_session() {
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "setsid sleep 30 & sleep 30"])
+            .spawn()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let found = process_descendants(child.id());
+        for &pid in &found {
+            unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(found.len() >= 2, "{found:?}");
+    }
     use std::{cell::RefCell, collections::HashMap};
 
     fn env_lock() -> &'static Mutex<()> {
