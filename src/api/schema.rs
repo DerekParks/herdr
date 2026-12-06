@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+pub mod agent_history;
 pub mod agents;
 pub mod commands;
 pub mod common;
@@ -15,6 +16,7 @@ pub mod tabs;
 pub mod workspaces;
 pub mod worktrees;
 
+pub use agent_history::*;
 pub use agents::*;
 pub use commands::*;
 pub use common::*;
@@ -145,6 +147,10 @@ operations::define_operations! {
     PluginPaneOpen(PluginPaneOpenParams) => "plugin.pane.open", true, false;
     PluginPaneFocus(PluginPaneFocusParams) => "plugin.pane.focus", true, false;
     PluginPaneClose(PluginPaneCloseParams) => "plugin.pane.close", true, false;
+    // Fork: agent session history and rehydration.
+    AgentHistoryList(EmptyParams) => "agent.history.list", false, false;
+    AgentHistoryForget(AgentHistoryTarget) => "agent.history.forget", false, false;
+    AgentHistoryRehydrate(AgentHistoryRehydrateParams) => "agent.history.rehydrate", true, false;
 }
 
 #[cfg(test)]

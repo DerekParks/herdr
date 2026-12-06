@@ -1228,6 +1228,39 @@
     },
     "request": {
       "$defs": {
+        "AgentHistoryRehydrateParams": {
+          "properties": {
+            "focus": {
+              "default": true,
+              "type": "boolean"
+            },
+            "id": {
+              "type": "string"
+            },
+            "workspace_id": {
+              "description": "Workspace for the new tab. Defaults to a workspace already containing\nthe session's directory, then the active workspace.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "type": "object"
+        },
+        "AgentHistoryTarget": {
+          "properties": {
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "type": "object"
+        },
         "AgentPromptParams": {
           "properties": {
             "target": {
@@ -6312,6 +6345,54 @@
             "params"
           ],
           "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.history.list",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/EmptyParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.history.forget",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/AgentHistoryTarget"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.history.rehydrate",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/AgentHistoryRehydrateParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
         }
       ],
       "properties": {
@@ -6540,6 +6621,98 @@
     },
     "success_response": {
       "$defs": {
+        "AgentHistoryEndReason": {
+          "description": "Why a tracked agent session left the live set.",
+          "oneOf": [
+            {
+              "const": "exited",
+              "description": "The agent process exited while its pane stayed open.",
+              "type": "string"
+            },
+            {
+              "const": "replaced",
+              "description": "The pane started a different session (for example after `/clear`).",
+              "type": "string"
+            },
+            {
+              "const": "pane_closed",
+              "description": "The pane or its tab/workspace was closed.",
+              "type": "string"
+            },
+            {
+              "const": "server_stopped",
+              "description": "The server stopped while the session was live.",
+              "type": "string"
+            },
+            {
+              "const": "unknown",
+              "description": "A reason written by a newer server.",
+              "type": "string"
+            }
+          ]
+        },
+        "AgentHistoryEntry": {
+          "properties": {
+            "agent_name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "cwd": {
+              "type": "string"
+            },
+            "ended_at_ms": {
+              "description": "Unix milliseconds when the session left the live set.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "id": {
+              "description": "Stable id derived from the session identity; pass it to rehydrate or forget.",
+              "type": "string"
+            },
+            "reason": {
+              "$ref": "#/schemas/success_response/$defs/AgentHistoryEndReason"
+            },
+            "session": {
+              "$ref": "#/schemas/success_response/$defs/AgentSessionInfo"
+            },
+            "started_at_ms": {
+              "description": "Unix milliseconds when this server first saw the session live.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "tab_label": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "workspace_label": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "session",
+            "cwd",
+            "started_at_ms",
+            "ended_at_ms",
+            "reason"
+          ],
+          "type": "object"
+        },
         "AgentInfo": {
           "properties": {
             "agent": {
@@ -10413,6 +10586,53 @@
               },
               "required": [
                 "type"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "entries": {
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/AgentHistoryEntry"
+                  },
+                  "type": "array"
+                },
+                "type": {
+                  "const": "agent_history",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "entries"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "entry": {
+                  "$ref": "#/schemas/success_response/$defs/AgentHistoryEntry"
+                },
+                "pane_id": {
+                  "type": "string"
+                },
+                "tab_id": {
+                  "type": "string"
+                },
+                "type": {
+                  "const": "agent_history_rehydrated",
+                  "type": "string"
+                },
+                "workspace_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "entry",
+                "workspace_id",
+                "tab_id",
+                "pane_id"
               ],
               "type": "object"
             }

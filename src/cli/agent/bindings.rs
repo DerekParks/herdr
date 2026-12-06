@@ -270,6 +270,9 @@ pub(crate) fn command() -> Command {
             .override_usage("herdr agent attach <TARGET> [OPTIONS]"))
         .subcommand(leaf("explain", ExplainProjection::arguments(), "Explain agent detection state")
             .group(ArgGroup::new("explain_source").args(["target", "file"]).required(true)))
+        .subcommand(crate::cli::agent_history::history_command())
+        .subcommand(crate::cli::agent_history::rehydrate_command())
+        .subcommand(crate::cli::agent_history::forget_command())
 }
 
 pub(crate) fn from_matches(matches: &ArgMatches) -> Result<Operation, ParseError> {

@@ -19,6 +19,7 @@ impl App {
     }
 
     pub(crate) fn sync_session_save_schedule(&mut self) {
+        self.flush_agent_session_history();
         if self.state.session_dirty {
             self.state.session_dirty = false;
             self.schedule_session_save();
@@ -76,6 +77,7 @@ impl App {
             return;
         }
 
+        self.persist_agent_session_history();
         let job = self.capture_session_save_job();
         self.pane_exit_checkpoint_pending = false;
         self.session_save_deadline = None;
@@ -102,6 +104,7 @@ impl App {
             return;
         }
 
+        self.persist_agent_session_history();
         run_session_save_job(self.capture_session_save_job(), &self.session_writer);
         self.pane_exit_checkpoint_pending = false;
         self.session_save_deadline = None;
@@ -126,6 +129,7 @@ impl App {
     }
 
     pub(crate) fn save_session_on_shutdown(&mut self) {
+        self.persist_agent_session_history_on_shutdown();
         if self.pane_exit_checkpoint_pending && !self.state.session_dirty {
             self.session_save_deadline = None;
             return;

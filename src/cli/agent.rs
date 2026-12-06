@@ -21,6 +21,11 @@ pub(super) fn run_agent_command(args: &[String]) -> std::io::Result<i32> {
     use super::projection::ParseError;
     use bindings::Operation;
 
+    if let Some(leaf) = args.first() {
+        if super::agent_history::LEAVES.contains(&leaf.as_str()) {
+            return super::agent_history::run(args);
+        }
+    }
     // `explain` and `wait` historically treat a bare `help` operand after the target as help.
     let help_args;
     let args = match args.first().map(String::as_str) {

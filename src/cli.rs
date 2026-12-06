@@ -20,6 +20,7 @@ macro_rules! println {
 }
 
 pub(crate) mod agent;
+mod agent_history;
 mod api;
 mod completion;
 mod integration;

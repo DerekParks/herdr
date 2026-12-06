@@ -1,5 +1,6 @@
 use std::time::{Duration, Instant};
 
+mod agent_history;
 mod agent_view;
 mod agents;
 mod env;
@@ -378,8 +379,16 @@ impl App {
             _ => None,
         };
         let terminal_cwd_reported = matches!(ev, AppEvent::TerminalCwdReported { .. });
+        let agent_session_report_pane = match &ev {
+            AppEvent::HookStateReported { pane_id, .. }
+            | AppEvent::AgentSessionReported { pane_id, .. } => Some(*pane_id),
+            _ => None,
+        };
         let previous_toast = self.state.toast.clone();
         let mut pane_updates = self.state.handle_app_event(ev);
+        if let Some(pane_id) = agent_session_report_pane {
+            self.state.observe_agent_session_pane(pane_id, true);
+        }
         if update_ready.is_some() {
             self.state.latest_release_notes = crate::release_notes::load_latest();
         }
@@ -713,6 +722,7 @@ impl App {
             return;
         };
         let workspace_id = self.public_workspace_id(update.ws_idx);
+        self.state.observe_agent_session_pane(update.pane_id, false);
 
         if update.agent_name_changed {
             self.emit_pane_updated(update.ws_idx, update.pane_id);
@@ -1143,6 +1153,13 @@ impl App {
                 return self.handle_agent_view_clear(request.id, params);
             }
             Method::AgentStart(params) => return self.handle_agent_start(request.id, params),
+            Method::AgentHistoryList(_) => return self.handle_agent_history_list(request.id),
+            Method::AgentHistoryForget(target) => {
+                return self.handle_agent_history_forget(request.id, target);
+            }
+            Method::AgentHistoryRehydrate(params) => {
+                return self.handle_agent_history_rehydrate(request.id, params);
+            }
             Method::AgentPrompt(_) => {
                 return responses::encode_error(
                     request.id,

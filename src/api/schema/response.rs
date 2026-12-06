@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use super::agent_history::AgentHistoryEntry;
 use super::agents::AgentInfo;
 use super::common::{ClientWindowTitleReason, NotificationShowReason};
 use super::events::EventEnvelope;
@@ -278,6 +279,16 @@ pub enum ResponseResult {
         projection_revision: u64,
     },
     Ok {},
+    // Fork: agent session history.
+    AgentHistory {
+        entries: Vec<AgentHistoryEntry>,
+    },
+    AgentHistoryRehydrated {
+        entry: AgentHistoryEntry,
+        workspace_id: String,
+        tab_id: String,
+        pane_id: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

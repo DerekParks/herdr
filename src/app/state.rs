@@ -997,6 +997,8 @@ pub struct AppState {
     /// Terminal runtimes that should be shut down by the app/runtime layer
     /// after state has detached their terminal metadata.
     pub(crate) terminal_runtime_shutdowns: Vec<crate::terminal::TerminalId>,
+    /// Fork: live and recently ended resumable agent sessions.
+    pub(crate) agent_session_history: crate::agent_handoff::AgentSessionHistory,
 }
 
 impl AppState {
@@ -1229,6 +1231,7 @@ impl AppState {
             host_cell_size: crate::kitty_graphics::HostCellSize::default(),
             session_dirty: false,
             terminal_runtime_shutdowns: Vec::new(),
+            agent_session_history: Default::default(),
         }
     }
 

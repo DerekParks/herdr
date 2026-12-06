@@ -588,6 +588,7 @@ impl App {
             host_cell_size: crate::kitty_graphics::HostCellSize::default(),
             session_dirty: false,
             terminal_runtime_shutdowns: Vec::new(),
+            agent_session_history: Default::default(),
         };
 
         state.terminals = restored_terminals;
@@ -703,6 +704,7 @@ impl App {
         app.configure_tab_bar_status(&config.ui.tab_bar_right, &config.ui.tab_bar_right_separator);
         app.configure_window_title(&config.ui.window_title);
         app.refresh_restored_workspace_git_metadata();
+        app.load_agent_session_history();
         Ok(app)
     }
 
