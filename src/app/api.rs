@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-mod agent_handoff;
+pub(crate) mod agent_handoff;
 mod agent_history;
 mod agent_view;
 mod agents;
@@ -1169,6 +1169,12 @@ impl App {
                     "invalid_request",
                     "agent.handoff.prepare/import are handled asynchronously by the server",
                 );
+            }
+            Method::AgentHandoffConflicts(_) => {
+                return self.handoff_conflicts_response(request.id);
+            }
+            Method::AgentHandoffResolve(params) => {
+                return self.handle_agent_handoff_resolve(request.id, params);
             }
             Method::AgentHandoffRelease(params) => {
                 return self.handle_agent_handoff_release(request.id, params);

@@ -48,6 +48,8 @@ pub(crate) struct AgentSessionHistory {
     stopped: bool,
     /// Terminals being released to another machine, with its display name.
     handoffs: HashMap<TerminalId, String>,
+    /// Sessions running here that another machine picked up meanwhile.
+    pub(crate) conflicts: super::conflict::HandoffConflicts,
 }
 
 pub(crate) fn history_entry_id(session: &AgentSessionInfo) -> String {

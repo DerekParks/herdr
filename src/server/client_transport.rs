@@ -536,6 +536,14 @@ pub(crate) enum ServerEvent {
         budget: std::time::Duration,
         done: tokio::sync::oneshot::Sender<()>,
     },
+    /// Fork: the host resumed; look for sessions picked up elsewhere.
+    HostWoke,
+    /// Fork: claims fetched from the handoff mirror, optionally answering
+    /// an `agent.handoff.conflicts` request.
+    HandoffClaims {
+        found: Vec<crate::agent_handoff::mirror::FoundClaim>,
+        reply: Option<(String, std::sync::mpsc::Sender<String>)>,
+    },
     /// A new client completed the handshake.
     ClientConnected {
         client_id: u64,

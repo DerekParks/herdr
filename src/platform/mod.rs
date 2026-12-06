@@ -126,15 +126,22 @@ impl HostShutdownIntentCell {
 pub(crate) type SleepHook =
     std::sync::Arc<dyn Fn(std::time::Duration) -> tokio::sync::oneshot::Receiver<()> + Send + Sync>;
 
+/// Fork: runs after the host resumes.
+pub(crate) type WakeHook = std::sync::Arc<dyn Fn() + Send + Sync>;
+
 /// Fork: holds off host sleep briefly so the server can checkpoint agents.
 pub(crate) struct HostSleepMonitor {
     task: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl HostSleepMonitor {
-    pub(crate) fn start(on_sleep: SleepHook, budget: std::time::Duration) -> Self {
+    pub(crate) fn start(
+        on_sleep: SleepHook,
+        on_wake: WakeHook,
+        budget: std::time::Duration,
+    ) -> Self {
         Self {
-            task: monitor_host_sleep(on_sleep, budget),
+            task: monitor_host_sleep(on_sleep, on_wake, budget),
         }
     }
 }
@@ -151,6 +158,7 @@ impl Drop for HostSleepMonitor {
 #[cfg(not(target_os = "linux"))]
 fn monitor_host_sleep(
     _on_sleep: SleepHook,
+    _on_wake: WakeHook,
     _budget: std::time::Duration,
 ) -> Option<tokio::task::JoinHandle<()>> {
     None

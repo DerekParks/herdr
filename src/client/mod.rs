@@ -668,6 +668,7 @@ async fn run_client_loop(
     if state.shell.is_some() && !is_remote_client && state.attach_escape.is_none() {
         catalog_reload::watch_profiles(event_tx.clone(), should_quit.clone());
         handoff::install(event_tx.clone());
+        handoff::schedule_conflict_polls(handoff::AFTER_START);
     }
 
     // This (foreground) client owns the prefix ASCII input-source switch
@@ -845,11 +846,30 @@ async fn run_client_loop(
 
         match event {
             ClientLoopEvent::HostPower(event) => {
+                if !matches!(event, crate::platform::HostPowerEvent::Suspend) {
+                    handoff::schedule_conflict_polls(handoff::AFTER_WAKE);
+                }
                 if supervisors.host_power_event(event, now) {
                     write_stream.resume_health(now);
                 }
             }
             ClientLoopEvent::EndpointCatalog(reload) => pending_catalog = Some(reload),
+            ClientLoopEvent::Handoff(handoff::HandoffEvent::PollConflicts) => {
+                let mut outcome = shell::ClientShellInput::default();
+                if let Some(shell) = state.shell.as_mut() {
+                    shell.request_handoff_conflicts(&mut outcome);
+                }
+                if !outcome.actions.is_empty() {
+                    dispatch_client_shell_actions(
+                        outcome.actions,
+                        &mut endpoint_commands,
+                        &mut write_stream,
+                        state.shell.as_mut(),
+                        &mut state.detached_process_children,
+                        &mut scheduled_activation,
+                    )?;
+                }
+            }
             ClientLoopEvent::Handoff(event) => {
                 if let Some(shell) = state.shell.as_mut() {
                     if let Some(tab_id) = shell.apply_handoff_event(event) {

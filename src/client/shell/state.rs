@@ -540,6 +540,8 @@ pub(super) enum ClientContextMenuAction {
     ToggleRightClickPassthrough,
     ClosePane,
     TakeHere,
+    EndHere,
+    KeepRunningHere,
 }
 
 #[derive(Debug)]
@@ -565,6 +567,8 @@ pub(super) enum ClientContextMenuTarget {
         /// Fork: an agent on a saved SSH machine that can be taken here.
         take_from: Option<(String, String)>,
     },
+    /// Fork: a session here that another machine picked up meanwhile.
+    HandoffConflict { key: String },
 }
 
 #[derive(Debug)]
@@ -659,6 +663,8 @@ pub(super) enum PendingEndpointKind {
     /// Fork: list ended agent sessions for the resume picker.
     PrepareAgentResume,
     AgentResume,
+    HandoffConflicts,
+    HandoffResolve,
     WorktreeRemove {
         forced: bool,
     },

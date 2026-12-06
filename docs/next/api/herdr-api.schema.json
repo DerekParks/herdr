@@ -1309,6 +1309,16 @@
           ],
           "type": "object"
         },
+        "AgentHandoffConflictsParams": {
+          "properties": {
+            "check": {
+              "default": false,
+              "description": "Check the mirror for new claims before answering.",
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        },
         "AgentHandoffImportParams": {
           "properties": {
             "allow_dirty": {
@@ -1397,6 +1407,35 @@
           "required": [
             "pane_id",
             "ref_name"
+          ],
+          "type": "object"
+        },
+        "AgentHandoffResolution": {
+          "oneOf": [
+            {
+              "const": "end",
+              "description": "End the session here; the other machine keeps it.",
+              "type": "string"
+            },
+            {
+              "const": "keep",
+              "description": "Keep running here too; the copies diverge.",
+              "type": "string"
+            }
+          ]
+        },
+        "AgentHandoffResolveParams": {
+          "properties": {
+            "action": {
+              "$ref": "#/schemas/request/$defs/AgentHandoffResolution"
+            },
+            "key": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "key",
+            "action"
           ],
           "type": "object"
         },
@@ -6704,6 +6743,38 @@
             "params"
           ],
           "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.handoff.conflicts",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/AgentHandoffConflictsParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.handoff.resolve",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/AgentHandoffResolveParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
         }
       ],
       "properties": {
@@ -7010,6 +7081,45 @@
             "source_repo_root",
             "head",
             "created_at_ms"
+          ],
+          "type": "object"
+        },
+        "AgentHandoffConflict": {
+          "description": "A session running here that another machine picked up from the mirror\nwhile this one slept. The local agent is frozen until resolved.",
+          "properties": {
+            "agent": {
+              "type": "string"
+            },
+            "claimed_at_ms": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "claimed_by": {
+              "type": "string"
+            },
+            "cwd": {
+              "type": "string"
+            },
+            "frozen": {
+              "type": "boolean"
+            },
+            "key": {
+              "description": "Session key (also the checkpoint ref name suffix).",
+              "type": "string"
+            },
+            "pane_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "key",
+            "pane_id",
+            "agent",
+            "cwd",
+            "claimed_by",
+            "claimed_at_ms",
+            "frozen"
           ],
           "type": "object"
         },
@@ -11136,6 +11246,25 @@
                 "workspace_id",
                 "tab_id",
                 "pane_id"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "conflicts": {
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/AgentHandoffConflict"
+                  },
+                  "type": "array"
+                },
+                "type": {
+                  "const": "agent_handoff_conflicts",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "conflicts"
               ],
               "type": "object"
             },

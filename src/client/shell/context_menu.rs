@@ -45,6 +45,10 @@ impl ClientContextMenuOverlay {
                     Action::ToggleGroup,
                 ),
             ],
+            ClientContextMenuTarget::HandoffConflict { .. } => vec![
+                item("End here", Action::EndHere),
+                item("Keep running here", Action::KeepRunningHere),
+            ],
             ClientContextMenuTarget::Tab { .. } => vec![
                 item("New tab", Action::NewTab),
                 item("Rename", Action::Rename),
@@ -229,6 +233,22 @@ impl ClientShellState {
                 tab_id,
                 workspace_id,
             } => self.activate_tab_context_action(tab_id, workspace_id, action, outcome),
+            ClientContextMenuTarget::HandoffConflict { key } => {
+                use crate::api::schema::{AgentHandoffResolution, AgentHandoffResolveParams};
+                let action = if action == ClientContextMenuAction::KeepRunningHere {
+                    AgentHandoffResolution::Keep
+                } else {
+                    AgentHandoffResolution::End
+                };
+                self.push_endpoint_method_with_kind(
+                    crate::api::schema::Method::AgentHandoffResolve(AgentHandoffResolveParams {
+                        key,
+                        action,
+                    }),
+                    PendingEndpointKind::HandoffResolve,
+                    outcome,
+                );
+            }
             ClientContextMenuTarget::Pane {
                 pane_id,
                 workspace_id,

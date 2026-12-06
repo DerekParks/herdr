@@ -263,6 +263,15 @@ mod tests {
             actual.remove("agent.history.rehydrate").as_deref(),
             Some("ec27b4fe5461fc6d1d477cff38df159587bba49179a1c4828027886e9cc8ff9d")
         );
+        // Fork: handoff conflict prompt.
+        assert_eq!(
+            actual.remove("agent.handoff.conflicts").as_deref(),
+            Some("2d5de885e7a9084a4a617768588dfb10af442587251ac6980f0ddcc29ba73191")
+        );
+        assert_eq!(
+            actual.remove("agent.handoff.resolve").as_deref(),
+            Some("025db1365d5137587c74ad458ead8a850166578d0092359a0388f19c5a0db358")
+        );
 
         assert_eq!(
             actual, expected,

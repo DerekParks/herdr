@@ -77,6 +77,7 @@ use crate::server::terminal_attach::paste_payload_for_runtime;
 mod bootstrap;
 mod client_views;
 mod endpoint_requests;
+mod handoff_claims;
 mod lifecycle;
 mod native_graphics;
 mod notifications;
@@ -432,11 +433,15 @@ impl HeadlessServer {
             .sleep_sync_enabled()
             .then(|| {
                 let notify = self.server_event_tx.clone();
+                let wake_notify = self.server_event_tx.clone();
                 crate::platform::HostSleepMonitor::start(
                     std::sync::Arc::new(move |budget| {
                         let (done, wait) = tokio::sync::oneshot::channel();
                         let _ = notify.try_send(ServerEvent::HostSleeping { budget, done });
                         wait
+                    }),
+                    std::sync::Arc::new(move || {
+                        let _ = wake_notify.try_send(ServerEvent::HostWoke);
                     }),
                     crate::agent_handoff::mirror::SLEEP_SYNC_BUDGET,
                 )
@@ -2684,6 +2689,17 @@ impl HeadlessServer {
                 });
                 false
             }
+            ServerEvent::HostWoke => {
+                self.start_claim_check(None, 9);
+                false
+            }
+            ServerEvent::HandoffClaims { found, reply } => {
+                let changed = self.app.record_handoff_claims(&found);
+                if let Some((id, respond_to)) = reply {
+                    let _ = respond_to.send(self.app.handoff_conflicts_response(id));
+                }
+                changed
+            }
             ServerEvent::QuitSignal => {
                 // The quit check at the top of the loop handles this.
                 // No render needed — the next iteration will initiate shutdown.
@@ -3065,6 +3081,12 @@ impl HeadlessServer {
             return changed;
         }
         let alt_screen_read_spec = self.alt_screen_read_spec(&msg.request);
+        if let api::schema::Method::AgentHandoffConflicts(params) = &msg.request.method {
+            if params.check {
+                self.start_claim_check(Some((msg.request.id, msg.respond_to)), 1);
+                return changed;
+            }
+        }
         if matches!(
             &msg.request.method,
             api::schema::Method::AgentHandoffPrepare(_)

@@ -9,6 +9,7 @@
 //! remote = "homelab:/srv/herdr-mirror"   # scp-like SSH target or local path
 //! sleep_sync = true                      # checkpoint + push before sleep
 //! repo_roots = ["~/projects", "~/src"]   # where to find checkouts by origin
+//! machine = "desktop"                    # name in checkpoints (default: hostname)
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -27,6 +28,8 @@ pub(crate) struct HandoffConfig {
     /// the host sleeps. Defaults to on when a remote is configured.
     pub sleep_sync: Option<bool>,
     pub repo_roots: Vec<String>,
+    /// Name this machine goes by in checkpoints and claims (default: hostname).
+    pub machine: Option<String>,
 }
 
 impl HandoffConfig {
@@ -243,6 +246,107 @@ pub(crate) fn fetch_checkpoints(
     Ok((url, found))
 }
 
+pub(crate) const CLAIM_PREFIX: &str = "refs/herdr/claim/";
+const CLAIM_FETCH_PREFIX: &str = "refs/herdr/mirror-claim/";
+
+/// Recorded in the mirror when a machine resumes a checkpoint without the
+/// source releasing it (a pickup), so the source can notice on wake.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, Deserialize)]
+pub(crate) struct Claim {
+    pub machine: String,
+    /// The machine whose checkpoint was resumed.
+    pub from_machine: Option<String>,
+    pub from_generation: u64,
+    pub taken_at_ms: u64,
+}
+
+/// Write `claim` for session `key` in `repo_root` and push it to `url`.
+pub(crate) fn push_claim(
+    repo_root: &Path,
+    url: &str,
+    key: &str,
+    claim: &Claim,
+) -> Result<(), String> {
+    let git = mirror_git(repo_root);
+    let json = serde_json::to_vec_pretty(claim).map_err(|err| err.to_string())?;
+    let blob = git
+        .run_with_input(&["hash-object", "-w", "--stdin"], &json)
+        .map_err(|err| err.to_string())?;
+    let tree = git
+        .run_with_input(
+            &["mktree"],
+            format!("100644 blob {blob}\tclaim.json\n").as_bytes(),
+        )
+        .map_err(|err| err.to_string())?;
+    let commit = git
+        .run(&[
+            "commit-tree",
+            &tree,
+            "-m",
+            &format!("herdr claim {key} by {}", claim.machine),
+        ])
+        .map_err(|err| err.to_string())?;
+    let name = format!("{CLAIM_PREFIX}{key}");
+    git.run(&["update-ref", &name, &commit])
+        .map_err(|err| err.to_string())?;
+    git.run(&[
+        "push",
+        "--quiet",
+        "--force",
+        "--no-verify",
+        url,
+        &format!("{name}:{name}"),
+    ])
+    .map(|_| ())
+    .map_err(|err| err.to_string())
+}
+
+/// A claim found in a mirror: session key, claim commit, claim.
+pub(crate) type FoundClaim = (String, String, Claim);
+
+/// Fetch the claims in `repo_root`'s mirror.
+pub(crate) fn fetch_claims(remote: &str, repo_root: &Path) -> Result<Vec<FoundClaim>, String> {
+    let repo = super::checkpoint::repo_info(repo_root).map_err(|err| err.to_string())?;
+    let url = mirror_url(remote, &repo_key(repo.origin_url.as_deref(), &repo.root));
+    let git = mirror_git(&repo.root);
+    match git.run(&[
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        "--prune",
+        &url,
+        &format!("+{CLAIM_PREFIX}*:{CLAIM_FETCH_PREFIX}*"),
+    ]) {
+        Ok(_) => {}
+        // No mirror yet means nobody claimed anything.
+        Err(err) if looks_missing(&err.message) => return Ok(Vec::new()),
+        Err(err) => return Err(err.to_string()),
+    }
+    let listing = git
+        .run(&[
+            "for-each-ref",
+            "--format=%(objectname) %(refname)",
+            CLAIM_FETCH_PREFIX,
+        ])
+        .map_err(|err| err.to_string())?;
+    let mut found = Vec::new();
+    for line in listing.lines() {
+        let Some((commit, local_ref)) = line.split_once(' ') else {
+            continue;
+        };
+        let Some(key) = local_ref.strip_prefix(CLAIM_FETCH_PREFIX) else {
+            continue;
+        };
+        let Ok(bytes) = git.run_bytes(&["show", &format!("{commit}:claim.json")]) else {
+            continue;
+        };
+        if let Ok(claim) = serde_json::from_slice::<Claim>(&bytes) {
+            found.push((key.to_string(), commit.to_string(), claim));
+        }
+    }
+    Ok(found)
+}
+
 /// Budget for the pre-sleep job; logind's default delay cap is 5 seconds.
 pub(crate) const SLEEP_SYNC_BUDGET: Duration = Duration::from_millis(4500);
 
@@ -367,6 +471,19 @@ mod tests {
         assert_eq!(found[0].ref_name, info.ref_name);
         assert_eq!(found[0].meta_commit, info.meta_commit);
         assert_eq!(found[0].bundle.machine.as_deref(), Some("desk"));
+
+        assert!(fetch_claims(&remote_str, &source).unwrap().is_empty());
+        let claim = Claim {
+            machine: "laptop".into(),
+            from_machine: Some("desk".into()),
+            from_generation: 7,
+            taken_at_ms: 9,
+        };
+        push_claim(&other, &url, "claude-1", &claim).unwrap();
+        let claims = fetch_claims(&remote_str, &source).unwrap();
+        assert_eq!(claims.len(), 1);
+        assert_eq!(claims[0].0, "claude-1");
+        assert_eq!(claims[0].2, claim);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

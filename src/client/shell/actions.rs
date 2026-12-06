@@ -329,6 +329,56 @@ impl ClientShellState {
         });
     }
 
+    /// Fork: ask the server for sessions picked up elsewhere while this
+    /// machine slept. Only asks the local endpoint and never over a modal.
+    pub(crate) fn request_handoff_conflicts(&mut self, outcome: &mut ClientShellInput) {
+        if !self.active_endpoint_id.is_local() || self.overlay.is_some() {
+            return;
+        }
+        self.push_endpoint_method_with_kind(
+            crate::api::schema::Method::AgentHandoffConflicts(
+                crate::api::schema::AgentHandoffConflictsParams { check: false },
+            ),
+            PendingEndpointKind::HandoffConflicts,
+            outcome,
+        );
+    }
+
+    /// Fork: prompt for the first conflict, if any.
+    pub(super) fn show_handoff_conflicts(
+        &mut self,
+        conflicts: Vec<crate::api::schema::AgentHandoffConflict>,
+    ) -> bool {
+        let Some(conflict) = conflicts.into_iter().next() else {
+            return false;
+        };
+        if self.overlay.is_some() {
+            return false;
+        }
+        let agent = if conflict.agent.is_empty() {
+            "An agent".to_string()
+        } else {
+            conflict.agent.clone()
+        };
+        self.show_handoff_notice(
+            format!("{agent} was picked up by {}", conflict.claimed_by),
+            format!(
+                "{} continued it while this machine slept{}. End here to leave it there, or keep running here (both copies diverge).",
+                conflict.claimed_by,
+                if conflict.frozen { "; it is paused here" } else { "" }
+            ),
+            120,
+        );
+        let (cols, rows) = self.last_composed_size.unwrap_or((80, 24));
+        self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
+            target: ClientContextMenuTarget::HandoffConflict { key: conflict.key },
+            x: (cols / 2).saturating_sub(10),
+            y: (rows / 2).saturating_sub(2),
+            highlighted: 0,
+        }));
+        true
+    }
+
     /// Fork: reflect handoff progress; returns the local tab to focus when done.
     pub(crate) fn apply_handoff_event(
         &mut self,
@@ -352,6 +402,7 @@ impl ClientShellState {
                 );
                 (!tab_id.is_empty()).then_some(tab_id)
             }
+            HandoffEvent::PollConflicts => None,
             HandoffEvent::Failed { machine, message } => {
                 self.show_handoff_notice(
                     format!("Could not take agent from {machine}"),

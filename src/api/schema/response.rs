@@ -304,6 +304,9 @@ pub enum ResponseResult {
         tab_id: String,
         pane_id: String,
     },
+    AgentHandoffConflicts {
+        conflicts: Vec<super::agent_history::AgentHandoffConflict>,
+    },
     AgentHandoffSynced {
         checkpoints: usize,
         /// Mirror URLs pushed to.

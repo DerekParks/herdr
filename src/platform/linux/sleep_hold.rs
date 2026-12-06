@@ -7,17 +7,26 @@ use std::time::Duration;
 
 use futures_util::StreamExt;
 
-use crate::platform::SleepHook;
+use crate::platform::{SleepHook, WakeHook};
 
 pub(crate) fn monitor_host_sleep(
     on_sleep: SleepHook,
+    on_wake: WakeHook,
     budget: Duration,
 ) -> Option<tokio::task::JoinHandle<()>> {
     Some(tokio::spawn(async move {
         let mut retry = Duration::from_secs(1);
         loop {
-            let result =
-                async { watch(zbus::Connection::system().await?, &on_sleep, budget).await }.await;
+            let result = async {
+                watch(
+                    zbus::Connection::system().await?,
+                    &on_sleep,
+                    &on_wake,
+                    budget,
+                )
+                .await
+            }
+            .await;
             match result {
                 Ok(()) => retry = Duration::from_secs(1),
                 Err(err) => tracing::debug!(err = %err, "host sleep hook unavailable"),
@@ -45,6 +54,7 @@ async fn take_lock(manager: &zbus::Proxy<'_>) -> zbus::Result<zbus::zvariant::Ow
 async fn watch(
     connection: zbus::Connection,
     on_sleep: &SleepHook,
+    on_wake: &WakeHook,
     budget: Duration,
 ) -> zbus::Result<()> {
     let manager = zbus::Proxy::new(
@@ -76,8 +86,11 @@ async fn watch(
                         );
                     }
                     lock = None;
-                } else if lock.is_none() {
-                    lock = Some(take_lock(&manager).await?);
+                } else {
+                    if lock.is_none() {
+                        lock = Some(take_lock(&manager).await?);
+                    }
+                    on_wake();
                 }
             }
         }

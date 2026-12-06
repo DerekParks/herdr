@@ -5695,3 +5695,8 @@ mod tests {
         }
     }
 }
+
+/// Fork: freezing a process group is not supported here.
+pub(crate) fn set_process_group_frozen(_pgid: u32, _frozen: bool) -> std::io::Result<()> {
+    Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+}

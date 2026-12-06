@@ -179,6 +179,7 @@ mod tests {
             "agent.focus",
             "agent.handoff.launch",
             "agent.handoff.release",
+            "agent.handoff.resolve",
             "agent.history.rehydrate",
             "agent.start",
             "agent.prompt",

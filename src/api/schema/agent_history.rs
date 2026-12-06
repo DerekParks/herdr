@@ -149,3 +149,39 @@ pub struct AgentHandoffLaunchParams {
     #[serde(default = "default_true")]
     pub focus: bool,
 }
+
+/// A session running here that another machine picked up from the mirror
+/// while this one slept. The local agent is frozen until resolved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AgentHandoffConflict {
+    /// Session key (also the checkpoint ref name suffix).
+    pub key: String,
+    pub pane_id: String,
+    pub agent: String,
+    pub cwd: String,
+    pub claimed_by: String,
+    pub claimed_at_ms: u64,
+    pub frozen: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AgentHandoffConflictsParams {
+    /// Check the mirror for new claims before answering.
+    #[serde(default)]
+    pub check: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentHandoffResolution {
+    /// End the session here; the other machine keeps it.
+    End,
+    /// Keep running here too; the copies diverge.
+    Keep,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AgentHandoffResolveParams {
+    pub key: String,
+    pub action: AgentHandoffResolution,
+}

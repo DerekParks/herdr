@@ -228,7 +228,7 @@ pub(crate) fn steal(
         Method::AgentHandoffRelease(AgentHandoffReleaseParams {
             pane_id: ticket.pane_id.clone(),
             ref_name: ticket.ref_name.clone(),
-            to: crate::platform::hostname(),
+            to: super::machine_name(),
         }),
         FAST_STEP_TIMEOUT,
     )?;
@@ -267,8 +267,32 @@ pub(crate) fn pickup(
     )?;
     let session: AgentSessionInfo = decode(imported["session"].clone(), "import")?;
     let cwd = imported["cwd"].as_str().unwrap_or_default().to_string();
+    let repo_root = imported["repo_root"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
     progress("resuming here");
-    launch(destination, session, cwd, options)
+    let outcome = launch(destination, session, cwd, options)?;
+    // The source may still be running this session when it wakes; the claim
+    // lets it notice and ask its user what to do.
+    let claim = super::mirror::Claim {
+        machine: super::machine_name().unwrap_or_else(|| "another machine".into()),
+        from_machine: checkpoint.bundle.machine.clone(),
+        from_generation: checkpoint.bundle.generation,
+        taken_at_ms: super::now_ms(),
+    };
+    let key = checkpoint
+        .ref_name
+        .strip_prefix(super::checkpoint::REF_PREFIX)
+        .unwrap_or(&checkpoint.ref_name);
+    if let Err(err) =
+        super::mirror::push_claim(std::path::Path::new(&repo_root), mirror_url, key, &claim)
+    {
+        progress(&format!(
+            "warning: could not record the pickup in the mirror ({err}); the source will not be warned when it wakes"
+        ));
+    }
+    Ok(outcome)
 }
 
 fn launch(

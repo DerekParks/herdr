@@ -7,7 +7,16 @@ use crate::api::schema::{
     Request,
 };
 
-pub(super) const LEAVES: &[&str] = &["history", "rehydrate", "forget", "steal", "pickup", "sync"];
+pub(super) const LEAVES: &[&str] = &[
+    "history",
+    "rehydrate",
+    "forget",
+    "steal",
+    "pickup",
+    "sync",
+    "conflicts",
+    "resolve",
+];
 
 pub(super) fn history_command() -> Command {
     Command::new("history")
@@ -110,6 +119,29 @@ pub(super) fn pickup_command() -> Command {
         .arg(flag("no-focus", "Do not switch to the new tab"))
 }
 
+pub(super) fn conflicts_command() -> Command {
+    Command::new("conflicts")
+        .about("List sessions here that another machine picked up while this one slept")
+        .arg(flag(
+            "check",
+            "Check the handoff mirror for new pickups first",
+        ))
+        .arg(flag("json", "Print the raw JSON response"))
+}
+
+pub(super) fn resolve_command() -> Command {
+    Command::new("resolve")
+        .about("Resolve a handoff conflict: end the session here, or keep both copies")
+        .arg(Arg::new("key").value_name("ID").required(true))
+        .arg(
+            Arg::new("action")
+                .value_name("ACTION")
+                .required(true)
+                .value_parser(["end", "keep"])
+                .help("end: close it here (the other machine keeps it); keep: unfreeze and keep running here too"),
+        )
+}
+
 pub(super) fn sync_command() -> Command {
     Command::new("sync").about("Checkpoint every live agent now and push to the handoff mirror")
 }
@@ -131,6 +163,8 @@ pub(super) fn run(args: &[String]) -> std::io::Result<i32> {
         "steal" => steal_command(),
         "pickup" => pickup_command(),
         "sync" => sync_command(),
+        "conflicts" => conflicts_command(),
+        "resolve" => resolve_command(),
         _ => forget_command(),
     }
     .bin_name(format!("herdr agent {leaf}"));
@@ -144,6 +178,8 @@ pub(super) fn run(args: &[String]) -> std::io::Result<i32> {
         "steal" => steal(&matches),
         "pickup" => pickup(&matches),
         "sync" => sync(),
+        "conflicts" => conflicts(&matches),
+        "resolve" => resolve(&matches),
         _ => forget(&matches),
     }
 }
@@ -260,6 +296,60 @@ fn forget(matches: &ArgMatches) -> std::io::Result<i32> {
     super::print_response(&super::send_request(&Request {
         id: "cli:agent:forget".into(),
         method: Method::AgentHistoryForget(target),
+    })?)
+}
+
+fn conflicts(matches: &ArgMatches) -> std::io::Result<i32> {
+    let response = super::send_request(&Request {
+        id: "cli:agent:conflicts".into(),
+        method: Method::AgentHandoffConflicts(crate::api::schema::AgentHandoffConflictsParams {
+            check: matches.get_flag("check"),
+        }),
+    })?;
+    if matches.get_flag("json") || response.get("error").is_some() {
+        return super::print_response(&response);
+    }
+    let conflicts = response["result"]["conflicts"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    if conflicts.is_empty() {
+        println!("no handoff conflicts");
+        return Ok(0);
+    }
+    for conflict in conflicts {
+        println!(
+            "{:<18} {:<8} picked up by {:<12} {}{}",
+            conflict["key"].as_str().unwrap_or_default(),
+            conflict["pane_id"].as_str().unwrap_or_default(),
+            conflict["claimed_by"].as_str().unwrap_or_default(),
+            conflict["cwd"].as_str().unwrap_or_default(),
+            if conflict["frozen"].as_bool() == Some(true) {
+                "  (frozen)"
+            } else {
+                ""
+            }
+        );
+    }
+    println!("resolve with `herdr agent resolve <ID> end|keep`");
+    Ok(0)
+}
+
+fn resolve(matches: &ArgMatches) -> std::io::Result<i32> {
+    use crate::api::schema::{AgentHandoffResolution, AgentHandoffResolveParams};
+    let action = match matches.get_one::<String>("action").map(String::as_str) {
+        Some("keep") => AgentHandoffResolution::Keep,
+        _ => AgentHandoffResolution::End,
+    };
+    super::print_response(&super::send_request(&Request {
+        id: "cli:agent:resolve".into(),
+        method: Method::AgentHandoffResolve(AgentHandoffResolveParams {
+            key: matches
+                .get_one::<String>("key")
+                .cloned()
+                .unwrap_or_default(),
+            action,
+        }),
     })?)
 }
 

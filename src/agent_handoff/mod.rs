@@ -4,11 +4,22 @@
 //! hook calls into it.
 
 pub(crate) mod checkpoint;
+pub(crate) mod conflict;
 pub(crate) mod git;
 pub(crate) mod history;
 pub(crate) mod mirror;
 pub(crate) mod steal;
 pub(crate) mod transcript;
+
+/// This machine's name in checkpoints and claims: `HERDR_HANDOFF_MACHINE`,
+/// then handoff.toml `machine`, then the hostname.
+pub(crate) fn machine_name() -> Option<String> {
+    std::env::var("HERDR_HANDOFF_MACHINE")
+        .ok()
+        .or_else(|| mirror::HandoffConfig::load().machine)
+        .filter(|name| !name.trim().is_empty())
+        .or_else(crate::platform::hostname)
+}
 
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};

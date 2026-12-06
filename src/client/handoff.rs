@@ -26,7 +26,35 @@ pub(crate) enum HandoffEvent {
         machine: String,
         message: String,
     },
+    /// Time to ask the local server for handoff conflicts.
+    PollConflicts,
 }
+
+/// Ask for conflicts after each delay; the server's own wake check retries
+/// for about 90 seconds while the network comes back.
+pub(super) fn schedule_conflict_polls(delays: &'static [u64]) {
+    let Some(events) = EVENTS.get().cloned() else {
+        return;
+    };
+    let _ = std::thread::Builder::new()
+        .name("herdr-handoff-poll".into())
+        .spawn(move || {
+            let mut waited = 0;
+            for &at in delays {
+                std::thread::sleep(std::time::Duration::from_secs(at.saturating_sub(waited)));
+                waited = at;
+                if events
+                    .blocking_send(ClientLoopEvent::Handoff(HandoffEvent::PollConflicts))
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        });
+}
+
+pub(super) const AFTER_START: &[u64] = &[3];
+pub(super) const AFTER_WAKE: &[u64] = &[15, 45, 100];
 
 /// Enable "Take here" for this client; only a client running on the
 /// destination machine (not an attached remote client) installs it.

@@ -166,3 +166,95 @@ fn take_agent_here_needs_a_remote_agent_pane_and_a_local_client() {
         None
     );
 }
+
+fn conflict(key: &str) -> crate::api::schema::AgentHandoffConflict {
+    crate::api::schema::AgentHandoffConflict {
+        key: key.into(),
+        pane_id: "w1:p1".into(),
+        agent: "claude".into(),
+        cwd: "/work/app".into(),
+        claimed_by: "laptop".into(),
+        claimed_at_ms: 1,
+        frozen: true,
+    }
+}
+
+#[test]
+fn handoff_conflict_prompts_and_resolves_then_checks_for_more() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    state.compose(106, 30);
+    let mut poll = ClientShellInput::default();
+    state.request_handoff_conflicts(&mut poll);
+    let [ClientShellAction::Endpoint { request, .. }] = &poll.actions[..] else {
+        panic!("conflicts are polled through the endpoint API");
+    };
+    assert!(matches!(
+        &request.method,
+        crate::api::schema::Method::AgentHandoffConflicts(params) if !params.check
+    ));
+    let request_id = request.id.clone();
+    state.handle_endpoint_result(
+        "boot-1",
+        &request_id,
+        Ok(crate::api::schema::ResponseResult::AgentHandoffConflicts {
+            conflicts: vec![conflict("claude-aaaa")],
+        }),
+    );
+    let text = screen_text(&mut state);
+    assert!(text.contains("claude was picked up by laptop"), "{text}");
+    assert!(text.contains("End here"));
+    assert!(text.contains("Keep running here"));
+
+    // A prompt is never stacked over another modal.
+    let mut again = ClientShellInput::default();
+    state.request_handoff_conflicts(&mut again);
+    assert!(again.actions.is_empty());
+
+    let keep = state.handle_input_bytes(b"\x1b[B\r");
+    let [ClientShellAction::Endpoint { request, .. }] = &keep.actions[..] else {
+        panic!("choosing resolves through the endpoint API");
+    };
+    assert!(matches!(
+        &request.method,
+        crate::api::schema::Method::AgentHandoffResolve(params)
+            if params.key == "claude-aaaa"
+                && params.action == crate::api::schema::AgentHandoffResolution::Keep
+    ));
+    let request_id = request.id.clone();
+    let (_, actions) = state.handle_endpoint_result(
+        "boot-1",
+        &request_id,
+        Ok(crate::api::schema::ResponseResult::Ok {}),
+    );
+    assert!(state.overlay.is_none());
+    let [ClientShellAction::Endpoint { request, .. }] = &actions[..] else {
+        panic!("resolving checks for further conflicts");
+    };
+    assert!(matches!(
+        request.method,
+        crate::api::schema::Method::AgentHandoffConflicts(_)
+    ));
+}
+
+#[test]
+fn no_conflicts_means_no_prompt() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    let mut poll = ClientShellInput::default();
+    state.request_handoff_conflicts(&mut poll);
+    let [ClientShellAction::Endpoint { request, .. }] = &poll.actions[..] else {
+        panic!("poll");
+    };
+    let request_id = request.id.clone();
+    state.handle_endpoint_result(
+        "boot-1",
+        &request_id,
+        Ok(crate::api::schema::ResponseResult::AgentHandoffConflicts {
+            conflicts: Vec::new(),
+        }),
+    );
+    assert!(state.overlay.is_none());
+}

@@ -252,7 +252,7 @@ pub(crate) fn handoff_job(
         origin_url: None,
         branch: None,
         head: String::new(),
-        machine: crate::platform::hostname(),
+        machine: crate::agent_handoff::machine_name(),
         created_at_ms: now,
         generation: now,
         transcript_files: Vec::new(),
@@ -449,7 +449,7 @@ fn import_checkpoint(
 /// Identical paths only mean the same checkout on the same host; machines
 /// commonly share a home layout.
 fn same_machine(source: Option<&str>) -> bool {
-    match (source, crate::platform::hostname()) {
+    match (source, crate::agent_handoff::machine_name()) {
         (Some(source), Some(local)) => source.eq_ignore_ascii_case(&local),
         _ => false,
     }
@@ -475,5 +475,215 @@ fn repo_search_roots(home: &Path) -> Vec<PathBuf> {
 fn spawn_named(name: &str, job: impl FnOnce() + Send + 'static) {
     if let Err(err) = std::thread::Builder::new().name(name.into()).spawn(job) {
         tracing::warn!(err = %err, "failed to spawn handoff worker");
+    }
+}
+
+/// A live session to check for claims: key, terminal, cwd.
+pub(crate) type ClaimTarget = (String, crate::terminal::TerminalId, PathBuf);
+
+/// Fetch the claims in each target repository's mirror. Fails when any
+/// mirror is unreachable, so callers can retry once the network is back.
+pub(crate) fn check_claims(
+    remote: &str,
+    targets: &[ClaimTarget],
+) -> Result<Vec<crate::agent_handoff::mirror::FoundClaim>, String> {
+    let mut roots = std::collections::BTreeSet::new();
+    for (_, _, cwd) in targets {
+        if let Ok(repo) = checkpoint::repo_info(cwd) {
+            roots.insert(repo.root);
+        }
+    }
+    let mut found = Vec::new();
+    for root in roots {
+        found.extend(crate::agent_handoff::mirror::fetch_claims(remote, &root)?);
+    }
+    Ok(found)
+}
+
+impl App {
+    pub(crate) fn claim_check_targets(&self) -> Vec<ClaimTarget> {
+        self.state
+            .terminals
+            .iter()
+            .filter_map(|(terminal_id, terminal)| {
+                let session = crate::agent_handoff::terminal_session_identity(terminal)?;
+                Some((
+                    crate::agent_handoff::history::history_entry_id(&session),
+                    terminal_id.clone(),
+                    terminal.cwd.clone(),
+                ))
+            })
+            .collect()
+    }
+
+    /// Raise conflicts for claims on sessions still live here and freeze
+    /// their agents. Returns whether anything changed.
+    pub(crate) fn record_handoff_claims(
+        &mut self,
+        found: &[crate::agent_handoff::mirror::FoundClaim],
+    ) -> bool {
+        let Some(me) = crate::agent_handoff::machine_name() else {
+            return false;
+        };
+        let live: Vec<_> = self
+            .claim_check_targets()
+            .into_iter()
+            .map(|(key, terminal_id, _)| (key, terminal_id))
+            .collect();
+        let raised = self
+            .state
+            .agent_session_history
+            .conflicts
+            .detect(&live, found, &me);
+        let changed = !raised.is_empty();
+        for mut conflict in raised {
+            conflict.frozen_pgid = self.freeze_terminal_agent(&conflict.terminal_id);
+            tracing::warn!(
+                session = %conflict.key,
+                claimed_by = %conflict.claim.machine,
+                frozen = conflict.frozen_pgid.is_some(),
+                "agent session was picked up by another machine while this one slept"
+            );
+            self.state.agent_session_history.conflicts.add(conflict);
+        }
+        changed
+    }
+
+    fn public_pane_of_terminal(&self, terminal_id: &crate::terminal::TerminalId) -> Option<String> {
+        self.state
+            .workspaces
+            .iter()
+            .enumerate()
+            .find_map(|(ws_idx, ws)| {
+                let pane = ws.tabs.iter().find_map(|tab| {
+                    tab.panes
+                        .iter()
+                        .find(|(_, pane)| &pane.attached_terminal_id == terminal_id)
+                        .map(|(pane_id, _)| *pane_id)
+                })?;
+                self.public_pane_id(ws_idx, pane)
+            })
+    }
+
+    /// Continue a frozen agent in the foreground. A job-control shell
+    /// notices the stop and takes the terminal back (as after Ctrl-Z); then
+    /// `fg` is what resumes the agent where the user can type to it.
+    fn resume_frozen_agent(&self, terminal_id: &crate::terminal::TerminalId, pgid: u32) {
+        let runtime = self.terminal_runtimes.get(terminal_id);
+        let shell_took_over = runtime
+            .and_then(|runtime| runtime.child_pid())
+            .is_some_and(|child| crate::detect::foreground_process_group_id(child) == Some(child));
+        if shell_took_over {
+            if let Some(runtime) = runtime {
+                if runtime
+                    .try_send_bytes(bytes::Bytes::from_static(b"fg\r"))
+                    .is_ok()
+                {
+                    return;
+                }
+            }
+        }
+        if let Err(err) = crate::platform::set_process_group_frozen(pgid, false) {
+            tracing::warn!(err = %err, pgid, "could not continue agent");
+        }
+    }
+
+    fn freeze_terminal_agent(&self, terminal_id: &crate::terminal::TerminalId) -> Option<u32> {
+        let child = self.terminal_runtimes.get(terminal_id)?.child_pid()?;
+        let pgid = crate::detect::foreground_process_group_id(child)?;
+        // Never stop the pane's own shell group: that is not the agent.
+        if pgid == child {
+            return None;
+        }
+        match crate::platform::set_process_group_frozen(pgid, true) {
+            Ok(()) => Some(pgid),
+            Err(err) => {
+                tracing::warn!(err = %err, pgid, "could not freeze conflicting agent");
+                None
+            }
+        }
+    }
+
+    pub(crate) fn handoff_conflicts_response(&mut self, id: String) -> String {
+        let terminals = &self.state.terminals;
+        self.state
+            .agent_session_history
+            .conflicts
+            .retain_terminals(|terminal_id| terminals.contains_key(terminal_id));
+        let conflicts = self
+            .state
+            .agent_session_history
+            .conflicts
+            .pending()
+            .iter()
+            .map(|conflict| {
+                let terminal = self.state.terminals.get(&conflict.terminal_id);
+                let pane_id = self
+                    .public_pane_of_terminal(&conflict.terminal_id)
+                    .unwrap_or_default();
+                crate::api::schema::AgentHandoffConflict {
+                    key: conflict.key.clone(),
+                    pane_id,
+                    agent: terminal
+                        .and_then(crate::agent_handoff::terminal_session_identity)
+                        .map(|session| session.agent)
+                        .unwrap_or_default(),
+                    cwd: terminal
+                        .map(|t| t.cwd.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                    claimed_by: conflict.claim.machine.clone(),
+                    claimed_at_ms: conflict.claim.taken_at_ms,
+                    frozen: conflict.frozen_pgid.is_some(),
+                }
+            })
+            .collect();
+        encode_success(id, ResponseResult::AgentHandoffConflicts { conflicts })
+    }
+
+    pub(super) fn handle_agent_handoff_resolve(
+        &mut self,
+        id: String,
+        params: crate::api::schema::AgentHandoffResolveParams,
+    ) -> String {
+        use crate::api::schema::AgentHandoffResolution;
+        let keep = params.action == AgentHandoffResolution::Keep;
+        let Some(conflict) = self
+            .state
+            .agent_session_history
+            .conflicts
+            .take(&params.key, keep)
+        else {
+            return encode_error(
+                id,
+                "conflict_not_found",
+                format!("no pending handoff conflict for {}", params.key),
+            );
+        };
+        if let Some(pgid) = conflict.frozen_pgid {
+            if keep {
+                self.resume_frozen_agent(&conflict.terminal_id, pgid);
+                return encode_success(id, ResponseResult::Ok {});
+            }
+            // Continue first: a stopped agent cannot exit cleanly when its pane closes.
+            if let Err(err) = crate::platform::set_process_group_frozen(pgid, false) {
+                tracing::warn!(err = %err, pgid, "could not continue agent");
+            }
+        }
+        if keep {
+            return encode_success(id, ResponseResult::Ok {});
+        }
+        let Some(pane_id) = self.public_pane_of_terminal(&conflict.terminal_id) else {
+            return encode_success(id, ResponseResult::Ok {});
+        };
+        self.state
+            .agent_session_history
+            .mark_handed_off(&conflict.terminal_id, conflict.claim.machine.clone());
+        match self.close_pane(id.clone(), &PaneTarget { pane_id }) {
+            Ok(()) => {
+                self.flush_agent_session_history();
+                encode_success(id, ResponseResult::Ok {})
+            }
+            Err(response) => response,
+        }
     }
 }

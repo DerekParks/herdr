@@ -539,6 +539,21 @@ impl ClientShellState {
                 );
                 true
             }
+            (
+                PendingEndpointKind::HandoffConflicts,
+                Ok(ResponseResult::AgentHandoffConflicts { conflicts }),
+            ) => self.show_handoff_conflicts(conflicts),
+            (PendingEndpointKind::HandoffResolve, Ok(_)) => {
+                self.visible_endpoint_notice = None;
+                // Another session may also have been picked up.
+                self.request_handoff_conflicts(outcome);
+                true
+            }
+            (PendingEndpointKind::HandoffConflicts, Err(_)) => false,
+            (PendingEndpointKind::HandoffResolve, Err(error)) => {
+                self.show_handoff_notice("Could not resolve the handoff", error.message, 10);
+                true
+            }
             (PendingEndpointKind::AgentResume, Err(error)) => {
                 if let Some(ClientShellOverlay::WorktreeOpen(open)) = self.overlay.as_mut() {
                     open.opening = false;

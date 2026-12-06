@@ -15,6 +15,9 @@ mod api;
 pub(crate) use api::test_support::exiting_test_command;
 mod api_helpers;
 pub(crate) use api_helpers::limit_snapshot_lines;
+// Fork: handoff claim checks run off the server loop.
+pub(crate) use api::agent_handoff::check_claims;
+pub(crate) use api::responses::encode_error as encode_api_error;
 mod creation;
 mod custom_commands;
 mod git_refresh;
