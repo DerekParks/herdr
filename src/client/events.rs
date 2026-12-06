@@ -26,6 +26,8 @@ pub(super) enum ClientLoopEvent {
     EndpointSupervisor(endpoint::EndpointSupervisorEvent),
     EndpointCatalog(Result<Vec<endpoint::SavedSshEndpoint>, String>),
     HostPower(crate::platform::HostPowerEvent),
+    /// Fork: progress and outcome of a "Take here" agent handoff.
+    Handoff(handoff::HandoffEvent),
     ActivateEndpoint {
         endpoint_id: endpoint::ClientEndpointId,
         target: Option<shell::ClientEndpointFocusTarget>,

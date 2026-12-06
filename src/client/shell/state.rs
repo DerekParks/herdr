@@ -254,6 +254,12 @@ pub(crate) enum ClientShellAction {
     },
     ReplayMouse(Vec<crossterm::event::MouseEvent>),
     Keybind(crate::input::KeybindAction),
+    /// Fork: steal the agent in `pane_id` from saved machine `profile_id`.
+    TakeAgentHere {
+        profile_id: String,
+        machine: String,
+        pane_id: String,
+    },
 }
 
 #[derive(Default)]
@@ -441,11 +447,16 @@ pub(super) struct ClientWorktreeOpenEntry {
     pub(super) is_detached: bool,
     pub(super) open_workspace_id: Option<String>,
     pub(super) label: String,
+    /// Fork: set for ended agent sessions in the resume picker.
+    pub(super) history_id: Option<String>,
+    pub(super) status: Option<String>,
 }
 
 impl ClientWorktreeOpenEntry {
-    pub(super) fn status_label(&self) -> &'static str {
-        if self.open_workspace_id.is_some() {
+    pub(super) fn status_label(&self) -> &str {
+        if let Some(status) = &self.status {
+            status
+        } else if self.open_workspace_id.is_some() {
             "open"
         } else if self.branch.is_some() {
             ""
@@ -480,6 +491,8 @@ pub(super) struct ClientWorktreeOpenOverlay {
     pub(super) search_focused: bool,
     pub(super) error: Option<String>,
     pub(super) opening: bool,
+    /// Fork: the overlay lists ended agent sessions to resume.
+    pub(super) agent_history: bool,
 }
 
 impl ClientWorktreeOpenOverlay {
@@ -526,6 +539,7 @@ pub(super) enum ClientContextMenuAction {
     Zoom,
     ToggleRightClickPassthrough,
     ClosePane,
+    TakeHere,
 }
 
 #[derive(Debug)]
@@ -548,6 +562,8 @@ pub(super) enum ClientContextMenuTarget {
         source_pane_id: Option<String>,
         has_manual_label: bool,
         right_click_passthrough: bool,
+        /// Fork: an agent on a saved SSH machine that can be taken here.
+        take_from: Option<(String, String)>,
     },
 }
 
@@ -640,6 +656,9 @@ pub(super) enum PendingEndpointKind {
     },
     WorktreeCreate,
     WorktreeOpen,
+    /// Fork: list ended agent sessions for the resume picker.
+    PrepareAgentResume,
+    AgentResume,
     WorktreeRemove {
         forced: bool,
     },

@@ -1,5 +1,38 @@
 use super::*;
 
+/// Fork: resume picker row title, e.g. "claude · fix flaky test".
+fn agent_history_label(entry: &crate::api::schema::AgentHistoryEntry) -> String {
+    let agent = entry
+        .agent_name
+        .as_deref()
+        .unwrap_or(entry.session.agent.as_str());
+    match entry.title.as_deref().or(entry.tab_label.as_deref()) {
+        Some(title) if !title.is_empty() => format!("{agent} · {title}"),
+        _ => agent.to_string(),
+    }
+}
+
+fn agent_history_status(entry: &crate::api::schema::AgentHistoryEntry, now_ms: u64) -> String {
+    use crate::api::schema::AgentHistoryEndReason as Reason;
+    let secs = now_ms.saturating_sub(entry.ended_at_ms) / 1000;
+    let age = match secs {
+        0..=59 => format!("{secs}s"),
+        60..=3599 => format!("{}m", secs / 60),
+        3600..=86_399 => format!("{}h", secs / 3600),
+        _ => format!("{}d", secs / 86_400),
+    };
+    let reason = match (entry.reason, entry.moved_to.as_deref()) {
+        (Reason::HandedOff, Some(to)) => format!("moved to {to}"),
+        (Reason::HandedOff, None) => "moved".into(),
+        (Reason::Exited, _) => "exited".into(),
+        (Reason::Replaced, _) => "replaced".into(),
+        (Reason::PaneClosed, _) => "closed".into(),
+        (Reason::ServerStopped, _) => "server stopped".into(),
+        (Reason::Unknown, _) => "ended".into(),
+    };
+    format!("{reason} · {age} ago ")
+}
+
 fn checkout_path_preview(root: &str, repo: &str, branch: &str) -> String {
     // This is an endpoint path, not a path on the machine drawing the dialog.
     let separator = if !root.starts_with('/') && root.contains('\\') {
@@ -315,9 +348,29 @@ impl ClientShellState {
         };
         let workspace_id = open.source_workspace_id.clone();
         let path = entry.path.clone();
+        let history_id = entry.history_id.clone();
         open.selected = index;
         open.opening = true;
         open.error = None;
+        if let Some(id) = history_id {
+            if !self.push_endpoint_method_with_kind(
+                crate::api::schema::Method::AgentHistoryRehydrate(
+                    crate::api::schema::AgentHistoryRehydrateParams {
+                        id,
+                        workspace_id: None,
+                        focus: false,
+                    },
+                ),
+                PendingEndpointKind::AgentResume,
+                outcome,
+            ) {
+                if let Some(ClientShellOverlay::WorktreeOpen(open)) = self.overlay.as_mut() {
+                    open.opening = false;
+                }
+            }
+            outcome.repaint = true;
+            return;
+        }
         if !self.push_endpoint_method_with_kind(
             crate::api::schema::Method::WorktreeOpen(crate::api::schema::WorktreeOpenParams {
                 workspace_id: Some(workspace_id),
@@ -416,6 +469,8 @@ impl ClientShellState {
                             is_detached: entry.is_detached,
                             open_workspace_id: entry.open_workspace_id,
                             label,
+                            history_id: None,
+                            status: None,
                         }
                     })
                     .collect::<Vec<_>>();
@@ -431,8 +486,63 @@ impl ClientShellState {
                             search_focused: false,
                             error: None,
                             opening: false,
+                            agent_history: false,
                         },
                     ));
+                }
+                true
+            }
+            (
+                PendingEndpointKind::PrepareAgentResume,
+                Ok(ResponseResult::AgentHistory { entries }),
+            ) => {
+                let now = crate::agent_handoff::now_ms();
+                let entries = entries
+                    .into_iter()
+                    .map(|entry| ClientWorktreeOpenEntry {
+                        label: agent_history_label(&entry),
+                        status: Some(agent_history_status(&entry, now)),
+                        history_id: Some(entry.id),
+                        path: entry.cwd,
+                        branch: None,
+                        is_linked_worktree: false,
+                        is_detached: false,
+                        open_workspace_id: None,
+                    })
+                    .collect::<Vec<_>>();
+                if entries.is_empty() {
+                    self.set_endpoint_error("No ended agent sessions to resume on this machine.");
+                } else {
+                    self.overlay = Some(ClientShellOverlay::WorktreeOpen(
+                        ClientWorktreeOpenOverlay {
+                            source_workspace_id: String::new(),
+                            entries,
+                            selected: 0,
+                            query: TextEditor::default(),
+                            search_focused: false,
+                            error: None,
+                            opening: false,
+                            agent_history: true,
+                        },
+                    ));
+                }
+                true
+            }
+            (
+                PendingEndpointKind::AgentResume,
+                Ok(ResponseResult::AgentHistoryRehydrated { tab_id, .. }),
+            ) => {
+                self.overlay = None;
+                self.push_endpoint_method(
+                    crate::api::schema::Method::TabFocus(crate::api::schema::TabTarget { tab_id }),
+                    outcome,
+                );
+                true
+            }
+            (PendingEndpointKind::AgentResume, Err(error)) => {
+                if let Some(ClientShellOverlay::WorktreeOpen(open)) = self.overlay.as_mut() {
+                    open.opening = false;
+                    open.error = Some(error.message);
                 }
                 true
             }
@@ -518,7 +628,8 @@ impl ClientShellState {
             (
                 PendingEndpointKind::PrepareWorktreeCreate { .. }
                 | PendingEndpointKind::PrepareWorktreeOpen { .. }
-                | PendingEndpointKind::PrepareWorktreeRemove { .. },
+                | PendingEndpointKind::PrepareWorktreeRemove { .. }
+                | PendingEndpointKind::PrepareAgentResume,
                 Err(_),
             ) => true,
             (_, Ok(_)) => {

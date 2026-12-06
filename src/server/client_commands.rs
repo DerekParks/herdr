@@ -254,6 +254,15 @@ mod tests {
             actual.remove("pane.link.resolve").as_deref(),
             Some("f5e4a3e01453ae7b188f127ce951c12c20e0bebcc17cc364eeb6d1a01fd5bf81")
         );
+        // Fork: agent session history and rehydration.
+        assert_eq!(
+            actual.remove("agent.history.list").as_deref(),
+            Some("fb1b2d9a6fcfedfd6ef228372bdd1bfb42cfeee49dc8f585835a8af3dc8f5716")
+        );
+        assert_eq!(
+            actual.remove("agent.history.rehydrate").as_deref(),
+            Some("ec27b4fe5461fc6d1d477cff38df159587bba49179a1c4828027886e9cc8ff9d")
+        );
 
         assert_eq!(
             actual, expected,

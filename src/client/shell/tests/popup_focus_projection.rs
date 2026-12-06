@@ -69,6 +69,7 @@ fn modal_paste_target_requires_a_focused_editable_client_field() {
             search_focused: false,
             error: None,
             opening: false,
+            agent_history: false,
         },
     ));
     assert!(!state.modal_paste_target_active());

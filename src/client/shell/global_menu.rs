@@ -4,6 +4,8 @@ use super::*;
 pub(super) enum ClientGlobalMenuAction {
     Binding(crate::input::KeybindAction),
     WhatsNew,
+    /// Fork: pick an ended agent session to resume.
+    ResumeAgent,
 }
 
 pub(super) fn global_menu_attention(snapshot: &ClientShellSnapshot) -> bool {
@@ -46,6 +48,7 @@ pub(super) fn global_menu_items(
             ClientGlobalMenuAction::WhatsNew,
         ));
     }
+    items.push(("resume agent", ClientGlobalMenuAction::ResumeAgent));
     items.push((
         "detach",
         ClientGlobalMenuAction::Binding(crate::input::KeybindAction::Detach),
@@ -104,6 +107,15 @@ impl ClientShellState {
                 self.record_binding(crate::input::KeybindMatch::Action(binding), outcome)
             }
             ClientGlobalMenuAction::WhatsNew => self.open_release_notes(),
+            ClientGlobalMenuAction::ResumeAgent => {
+                self.push_endpoint_method_with_kind(
+                    crate::api::schema::Method::AgentHistoryList(
+                        crate::api::schema::EmptyParams::default(),
+                    ),
+                    PendingEndpointKind::PrepareAgentResume,
+                    outcome,
+                );
+            }
         }
         outcome.repaint = true;
     }

@@ -54,9 +54,14 @@ impl ClientContextMenuOverlay {
                 source_pane_id,
                 has_manual_label,
                 right_click_passthrough,
+                take_from,
                 ..
             } => {
-                let mut items = vec![item("Rename pane", Action::RenamePane)];
+                let mut items = Vec::new();
+                if take_from.is_some() {
+                    items.push(item("Take agent here", Action::TakeHere));
+                }
+                items.push(item("Rename pane", Action::RenamePane));
                 if *has_manual_label {
                     items.push(item("Clear pane name", Action::ClearPaneName));
                 }
@@ -80,6 +85,22 @@ impl ClientContextMenuOverlay {
                 items
             }
         }
+    }
+}
+
+/// Fork: "Take agent here" applies to an agent pane on a saved SSH machine,
+/// from a client that runs on the machine it would move to.
+pub(super) fn take_agent_source(
+    active: &ClientEndpointId,
+    label: &str,
+    pane_has_agent: bool,
+    handoff_available: bool,
+) -> Option<(String, String)> {
+    match active {
+        ClientEndpointId::Ssh(profile) if pane_has_agent && handoff_available => {
+            Some((profile.as_str().to_string(), label.to_string()))
+        }
+        _ => None,
     }
 }
 
@@ -153,6 +174,12 @@ impl ClientShellState {
             .focused_pane_id
             .clone()
             .filter(|focused| focused != &pane_id);
+        let take_from = take_agent_source(
+            &self.active_endpoint_id,
+            self.active_endpoint_label(),
+            snapshot.agents.iter().any(|agent| agent.pane_id == pane_id),
+            crate::client::handoff::available(),
+        );
         self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
             target: ClientContextMenuTarget::Pane {
                 pane_id,
@@ -160,6 +187,7 @@ impl ClientShellState {
                 source_pane_id,
                 has_manual_label: pane.label.is_some(),
                 right_click_passthrough: pane.right_click_passthrough,
+                take_from,
             },
             x,
             y,
@@ -201,6 +229,28 @@ impl ClientShellState {
                 tab_id,
                 workspace_id,
             } => self.activate_tab_context_action(tab_id, workspace_id, action, outcome),
+            ClientContextMenuTarget::Pane {
+                pane_id,
+                workspace_id,
+                source_pane_id,
+                right_click_passthrough,
+                take_from,
+                ..
+            } if action == ClientContextMenuAction::TakeHere => {
+                if let Some((profile_id, machine)) = take_from {
+                    self.show_handoff_notice(
+                        format!("Taking agent from {machine}"),
+                        "checkpointing…",
+                        180,
+                    );
+                    outcome.actions.push(ClientShellAction::TakeAgentHere {
+                        profile_id,
+                        machine,
+                        pane_id,
+                    });
+                }
+                let _ = (workspace_id, source_pane_id, right_click_passthrough);
+            }
             ClientContextMenuTarget::Pane {
                 pane_id,
                 workspace_id,

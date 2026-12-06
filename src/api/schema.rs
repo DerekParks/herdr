@@ -148,9 +148,9 @@ operations::define_operations! {
     PluginPaneFocus(PluginPaneFocusParams) => "plugin.pane.focus", true, false;
     PluginPaneClose(PluginPaneCloseParams) => "plugin.pane.close", true, false;
     // Fork: agent session history and rehydration.
-    AgentHistoryList(EmptyParams) => "agent.history.list", false, false;
+    AgentHistoryList(EmptyParams) => "agent.history.list", false, true;
     AgentHistoryForget(AgentHistoryTarget) => "agent.history.forget", false, false;
-    AgentHistoryRehydrate(AgentHistoryRehydrateParams) => "agent.history.rehydrate", true, false;
+    AgentHistoryRehydrate(AgentHistoryRehydrateParams) => "agent.history.rehydrate", true, true;
     AgentHandoffPrepare(AgentHandoffPrepareParams) => "agent.handoff.prepare", false, false;
     AgentHandoffImport(AgentHandoffImportParams) => "agent.handoff.import", false, false;
     AgentHandoffRelease(AgentHandoffReleaseParams) => "agent.handoff.release", true, false;

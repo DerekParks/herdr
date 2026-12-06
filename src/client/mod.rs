@@ -26,6 +26,7 @@ mod events;
 mod frame_output;
 #[cfg(test)]
 mod frame_output_tests;
+mod handoff;
 mod handshake;
 mod image_files;
 mod input;
@@ -666,6 +667,7 @@ async fn run_client_loop(
     let mut pending_catalog: Option<Result<Vec<endpoint::SavedSshEndpoint>, String>> = None;
     if state.shell.is_some() && !is_remote_client && state.attach_escape.is_none() {
         catalog_reload::watch_profiles(event_tx.clone(), should_quit.clone());
+        handoff::install(event_tx.clone());
     }
 
     // This (foreground) client owns the prefix ASCII input-source switch
@@ -848,6 +850,21 @@ async fn run_client_loop(
                 }
             }
             ClientLoopEvent::EndpointCatalog(reload) => pending_catalog = Some(reload),
+            ClientLoopEvent::Handoff(event) => {
+                if let Some(shell) = state.shell.as_mut() {
+                    if let Some(tab_id) = shell.apply_handoff_event(event) {
+                        scheduled_activation = Some(ClientLoopEvent::ActivateEndpoint {
+                            endpoint_id: endpoint::ClientEndpointId::Local,
+                            target: Some(shell::ClientEndpointFocusTarget::Tab(tab_id)),
+                            force: false,
+                        });
+                    }
+                    if let Some(frame) = shell.compose(state.reported_size.0, state.reported_size.1)
+                    {
+                        state.present_frame(frame);
+                    }
+                }
+            }
             #[cfg(unix)]
             ClientLoopEvent::StdinInput(data) => {
                 let image_bridge_active = endpoint_accepts_local_images(

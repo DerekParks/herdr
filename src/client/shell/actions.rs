@@ -310,6 +310,59 @@ impl ClientShellState {
         self.push_endpoint_method_with_kind(method, PendingEndpointKind::Generic, outcome);
     }
 
+    /// Fork: show a transient handoff status banner.
+    pub(crate) fn show_handoff_notice(
+        &mut self,
+        title: impl Into<String>,
+        body: impl Into<String>,
+        seconds: u64,
+    ) {
+        self.visible_endpoint_notice = Some(ClientVisibleEndpointNotice {
+            key: ClientEndpointNoticeKey {
+                boot_id: "handoff".into(),
+                kind: ClientEndpointNoticeKind::Rejected,
+                code: "handoff".into(),
+            },
+            title: title.into(),
+            body: body.into(),
+            deadline: std::time::Instant::now() + std::time::Duration::from_secs(seconds),
+        });
+    }
+
+    /// Fork: reflect handoff progress; returns the local tab to focus when done.
+    pub(crate) fn apply_handoff_event(
+        &mut self,
+        event: crate::client::handoff::HandoffEvent,
+    ) -> Option<String> {
+        use crate::client::handoff::HandoffEvent;
+        match event {
+            HandoffEvent::Progress { machine, step } => {
+                self.show_handoff_notice(format!("Taking agent from {machine}"), step, 180);
+                None
+            }
+            HandoffEvent::Done {
+                machine,
+                agent,
+                tab_id,
+            } => {
+                self.show_handoff_notice(
+                    format!("Took {agent} from {machine}"),
+                    "resumed on this machine",
+                    6,
+                );
+                (!tab_id.is_empty()).then_some(tab_id)
+            }
+            HandoffEvent::Failed { machine, message } => {
+                self.show_handoff_notice(
+                    format!("Could not take agent from {machine}"),
+                    message,
+                    15,
+                );
+                None
+            }
+        }
+    }
+
     pub(super) fn push_endpoint_notice(
         &mut self,
         kind: ClientEndpointNoticeKind,

@@ -6,6 +6,7 @@
 pub(crate) mod checkpoint;
 pub(crate) mod git;
 pub(crate) mod history;
+pub(crate) mod steal;
 pub(crate) mod transcript;
 
 use std::path::{Path, PathBuf};

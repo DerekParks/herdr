@@ -291,6 +291,7 @@ fn every_dialog_and_menu_occludes_its_panel_not_the_whole_screen() {
             search_focused: false,
             error: None,
             opening: false,
+            agent_history: false,
         }),
         ClientShellOverlay::WorktreeRemove(ClientWorktreeRemoveOverlay {
             workspace_id: "ws_1".into(),

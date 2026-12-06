@@ -119,13 +119,22 @@ pub(super) fn render_worktree_open_overlay(
         inner.x,
         inner.y,
         inner.width,
-        "open worktree",
+        if open.agent_history {
+            "resume agent"
+        } else {
+            "open worktree"
+        },
         Style::default()
             .fg(p.text)
             .bg(p.panel_bg)
             .add_modifier(Modifier::BOLD),
     );
     let search = Rect::new(inner.x, inner.y + 1, inner.width, 1);
+    let noun = if open.agent_history {
+        "sessions"
+    } else {
+        "checkouts"
+    };
     let filtered = open.filtered_indices();
     put_text(
         b,
@@ -136,6 +145,8 @@ pub(super) fn render_worktree_open_overlay(
             " / ".to_owned()
         } else if !open.query.is_empty() {
             format!(" / {}", open.query)
+        } else if open.agent_history {
+            " / filter sessions".to_owned()
         } else {
             " / filter worktrees".to_owned()
         },
@@ -148,9 +159,9 @@ pub(super) fn render_worktree_open_overlay(
             .bg(p.panel_bg),
     );
     let count = if filtered.len() == open.entries.len() {
-        format!("{} checkouts", open.entries.len())
+        format!("{} {noun}", open.entries.len())
     } else {
-        format!("{}/{} checkouts", filtered.len(), open.entries.len())
+        format!("{}/{} {noun}", filtered.len(), open.entries.len())
     };
     let cursor = if open.search_focused {
         text_editor::render(

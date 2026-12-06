@@ -60,6 +60,22 @@ pub(super) fn dispatch_client_shell_actions(
                 }
             }
             shell::ClientShellAction::ReplayMouse(events) => replay_mouse.extend(events),
+            shell::ClientShellAction::TakeAgentHere {
+                profile_id,
+                machine,
+                pane_id,
+            } => {
+                if !handoff::start_steal(profile_id, machine, pane_id) {
+                    if let Some(shell) = shell.as_deref_mut() {
+                        shell.show_handoff_notice(
+                            "Take agent here",
+                            "another take is still running",
+                            5,
+                        );
+                        repaint = true;
+                    }
+                }
+            }
             shell::ClientShellAction::Keybind(action) => {
                 debug!(
                     ?action,
