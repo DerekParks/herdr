@@ -304,6 +304,12 @@ pub enum ResponseResult {
         tab_id: String,
         pane_id: String,
     },
+    AgentHandoffSynced {
+        checkpoints: usize,
+        /// Mirror URLs pushed to.
+        pushed: Vec<String>,
+        errors: Vec<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

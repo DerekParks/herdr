@@ -155,6 +155,7 @@ operations::define_operations! {
     AgentHandoffImport(AgentHandoffImportParams) => "agent.handoff.import", false, false;
     AgentHandoffRelease(AgentHandoffReleaseParams) => "agent.handoff.release", true, false;
     AgentHandoffLaunch(AgentHandoffLaunchParams) => "agent.handoff.launch", true, false;
+    AgentHandoffSync(EmptyParams) => "agent.handoff.sync", false, false;
 }
 
 #[cfg(test)]

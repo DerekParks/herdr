@@ -6688,6 +6688,22 @@
             "params"
           ],
           "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.handoff.sync",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/EmptyParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
         }
       ],
       "properties": {
@@ -11120,6 +11136,39 @@
                 "workspace_id",
                 "tab_id",
                 "pane_id"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "checkpoints": {
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "errors": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "pushed": {
+                  "description": "Mirror URLs pushed to.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": {
+                  "const": "agent_handoff_synced",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "checkpoints",
+                "pushed",
+                "errors"
               ],
               "type": "object"
             }

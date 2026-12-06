@@ -234,7 +234,50 @@ pub(crate) fn steal(
     )?;
 
     progress("resuming here");
-    let agent_name = session.agent.clone();
+    launch(destination, session, cwd, options)
+}
+
+/// Resume a checkpoint found in the mirror (its machine may be asleep, so
+/// there is nothing to release): import it here, then launch.
+pub(crate) fn pickup(
+    checkpoint: &super::mirror::MirroredCheckpoint,
+    mirror_url: &str,
+    destination: &ApiClient,
+    options: &StealOptions,
+    progress: &mut dyn FnMut(&str),
+) -> Result<StealOutcome, StealError> {
+    let ticket = AgentHandoffTicket {
+        pane_id: String::new(),
+        ref_name: checkpoint.ref_name.clone(),
+        meta_commit: checkpoint.meta_commit.clone(),
+        repo_root: checkpoint.bundle.source_repo_root.clone(),
+        bundle: checkpoint.bundle.clone(),
+    };
+    progress("applying checkpoint here");
+    let imported = call(
+        destination,
+        "import",
+        Method::AgentHandoffImport(AgentHandoffImportParams {
+            source: mirror_url.to_string(),
+            ticket,
+            allow_dirty: options.allow_dirty,
+            overwrite_transcript: options.overwrite_transcript,
+        }),
+        SLOW_STEP_TIMEOUT,
+    )?;
+    let session: AgentSessionInfo = decode(imported["session"].clone(), "import")?;
+    let cwd = imported["cwd"].as_str().unwrap_or_default().to_string();
+    progress("resuming here");
+    launch(destination, session, cwd, options)
+}
+
+fn launch(
+    destination: &ApiClient,
+    session: AgentSessionInfo,
+    cwd: String,
+    options: &StealOptions,
+) -> Result<StealOutcome, StealError> {
+    let agent = session.agent.clone();
     let launched = call(
         destination,
         "launch",
@@ -248,7 +291,7 @@ pub(crate) fn steal(
     )?;
     let field = |name: &str| launched[name].as_str().unwrap_or_default().to_string();
     Ok(StealOutcome {
-        agent: agent_name,
+        agent,
         cwd,
         tab_id: field("tab_id"),
         pane_id: field("pane_id"),

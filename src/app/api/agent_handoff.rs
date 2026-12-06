@@ -38,6 +38,20 @@ impl App {
                 start_handoff_import(request.id, params, respond_to);
                 true
             }
+            Method::AgentHandoffSync(_) => {
+                let id = request.id;
+                self.start_handoff_sync(None, move |report| {
+                    let _ = respond_to.send(encode_success(
+                        id,
+                        ResponseResult::AgentHandoffSynced {
+                            checkpoints: report.checkpoints,
+                            pushed: report.pushed,
+                            errors: report.errors,
+                        },
+                    ));
+                });
+                true
+            }
             _ => false,
         }
     }
@@ -96,28 +110,13 @@ impl App {
                 "the agent is mid-turn; wait for it to go idle or pass force",
             ));
         }
-        let cwd = terminal.cwd.clone();
         let pane_id = self.public_pane_id(ws_idx, pane).unwrap_or_default();
-        let key = crate::agent_handoff::history::history_entry_id(&session);
-        let home = transcript::home_dir();
-        let files = TranscriptDirs::from_env()
-            .map(|dirs| transcript::locate(&session, &cwd, &dirs))
-            .unwrap_or_default();
-        let bundle = HandoffBundle {
-            version: checkpoint::BUNDLE_VERSION,
-            session,
-            cwd_rel: String::new(),
-            source_cwd: cwd.to_string_lossy().into_owned(),
-            source_repo_root: String::new(),
-            source_home: home.map(|h| h.to_string_lossy().into_owned()),
-            origin_url: None,
-            branch: None,
-            head: String::new(),
-            machine: crate::platform::hostname(),
-            created_at_ms: crate::agent_handoff::now_ms(),
-            generation: crate::agent_handoff::now_ms(),
-            transcript_files: Vec::new(),
-        };
+        let HandoffJob {
+            cwd,
+            key,
+            bundle,
+            files,
+        } = handoff_job(session, terminal.cwd.clone());
         spawn_named("herdr-handoff-prepare", move || {
             let response = match create_checkpoint(&cwd, &key, bundle, &files) {
                 Ok(info) => match read_bundle(&Git::new(&info.repo_root), &info.meta_commit) {
@@ -226,6 +225,132 @@ impl App {
     }
 }
 
+/// What a checkpoint of one live session needs, captured on the server loop.
+pub(crate) struct HandoffJob {
+    pub cwd: PathBuf,
+    pub key: String,
+    pub bundle: HandoffBundle,
+    pub files: Vec<checkpoint::TranscriptFile>,
+}
+
+pub(crate) fn handoff_job(
+    session: crate::api::schema::AgentSessionInfo,
+    cwd: PathBuf,
+) -> HandoffJob {
+    let key = crate::agent_handoff::history::history_entry_id(&session);
+    let files = TranscriptDirs::from_env()
+        .map(|dirs| transcript::locate(&session, &cwd, &dirs))
+        .unwrap_or_default();
+    let now = crate::agent_handoff::now_ms();
+    let bundle = HandoffBundle {
+        version: checkpoint::BUNDLE_VERSION,
+        session,
+        cwd_rel: String::new(),
+        source_cwd: cwd.to_string_lossy().into_owned(),
+        source_repo_root: String::new(),
+        source_home: transcript::home_dir().map(|h| h.to_string_lossy().into_owned()),
+        origin_url: None,
+        branch: None,
+        head: String::new(),
+        machine: crate::platform::hostname(),
+        created_at_ms: now,
+        generation: now,
+        transcript_files: Vec::new(),
+    };
+    HandoffJob {
+        cwd,
+        key,
+        bundle,
+        files,
+    }
+}
+
+impl App {
+    /// Checkpoint jobs for every pane with a resumable agent session.
+    pub(crate) fn live_handoff_jobs(&self) -> Vec<HandoffJob> {
+        self.state
+            .terminals
+            .values()
+            .filter_map(|terminal| {
+                let session = crate::agent_handoff::terminal_session_identity(terminal)?;
+                Some(handoff_job(session, terminal.cwd.clone()))
+            })
+            .collect()
+    }
+
+    /// Checkpoint every live session and push to the configured mirror on a
+    /// worker; `done` receives the report (also used before host sleep).
+    pub(crate) fn start_handoff_sync(
+        &self,
+        deadline: Option<std::time::Instant>,
+        done: impl FnOnce(SyncReport) + Send + 'static,
+    ) {
+        let jobs = self.live_handoff_jobs();
+        let config = crate::agent_handoff::mirror::HandoffConfig::load();
+        spawn_named("herdr-handoff-sync", move || {
+            done(run_sync(jobs, config.remote.as_deref(), deadline));
+        });
+    }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct SyncReport {
+    pub checkpoints: usize,
+    pub pushed: Vec<String>,
+    pub errors: Vec<String>,
+}
+
+/// Checkpoint each job, then push each repository's refs once. Stops starting
+/// new work past `deadline`; finished checkpoints stay local either way.
+pub(crate) fn run_sync(
+    jobs: Vec<HandoffJob>,
+    remote: Option<&str>,
+    deadline: Option<std::time::Instant>,
+) -> SyncReport {
+    let past_deadline = || deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline);
+    let mut report = SyncReport::default();
+    let mut by_repo: std::collections::BTreeMap<PathBuf, Vec<String>> = Default::default();
+    for job in jobs {
+        if past_deadline() {
+            report
+                .errors
+                .push("ran out of time before checkpointing every session".into());
+            break;
+        }
+        match create_checkpoint(&job.cwd, &job.key, job.bundle, &job.files) {
+            Ok(info) => {
+                report.checkpoints += 1;
+                by_repo
+                    .entry(info.repo_root)
+                    .or_default()
+                    .push(info.ref_name);
+            }
+            // A session outside git has nothing to checkpoint; not an error.
+            Err(checkpoint::CheckpointError::NotARepository(_)) => {}
+            Err(err) => report.errors.push(format!("{}: {err}", job.cwd.display())),
+        }
+    }
+    let Some(remote) = remote else {
+        return report;
+    };
+    for (root, refs) in by_repo {
+        if past_deadline() {
+            report
+                .errors
+                .push("ran out of time before pushing every repository".into());
+            break;
+        }
+        let pushed = checkpoint::repo_info(&root)
+            .map_err(|err| err.to_string())
+            .and_then(|repo| crate::agent_handoff::mirror::push(remote, &repo, &refs));
+        match pushed {
+            Ok(url) => report.pushed.push(url),
+            Err(err) => report.errors.push(format!("{}: {err}", root.display())),
+        }
+    }
+    report
+}
+
 fn start_handoff_import(id: String, params: AgentHandoffImportParams, respond_to: Sender<String>) {
     spawn_named("herdr-handoff-import", move || {
         let response = match import_checkpoint(&params) {
@@ -271,8 +396,8 @@ fn import_checkpoint(
             ),
         )
     })?;
-    let same_checkout =
-        std::fs::canonicalize(&repo_root).ok() == std::fs::canonicalize(&ticket.repo_root).ok();
+    let same_checkout = same_machine(ticket.bundle.machine.as_deref())
+        && std::fs::canonicalize(&repo_root).ok() == std::fs::canonicalize(&ticket.repo_root).ok();
     if same_checkout {
         // Moving between servers on one machine: files are already in place.
         let cwd = if ticket.bundle.cwd_rel.is_empty() {
@@ -321,11 +446,24 @@ fn import_checkpoint(
     Ok((session, applied.cwd, repo_root, applied.branch))
 }
 
+/// Identical paths only mean the same checkout on the same host; machines
+/// commonly share a home layout.
+fn same_machine(source: Option<&str>) -> bool {
+    match (source, crate::platform::hostname()) {
+        (Some(source), Some(local)) => source.eq_ignore_ascii_case(&local),
+        _ => false,
+    }
+}
+
 /// Where to look for a checkout when the home-relative path does not match.
 /// `HERDR_HANDOFF_REPO_ROOTS` (path-list separated) overrides the defaults.
 fn repo_search_roots(home: &Path) -> Vec<PathBuf> {
     if let Some(value) = std::env::var_os("HERDR_HANDOFF_REPO_ROOTS") {
         return std::env::split_paths(&value).collect();
+    }
+    let configured = crate::agent_handoff::mirror::HandoffConfig::load().repo_roots(home);
+    if !configured.is_empty() {
+        return configured;
     }
     ["projects", "src", "code", "dev", "work", "repos", "git"]
         .iter()

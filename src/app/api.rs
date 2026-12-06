@@ -1161,7 +1161,9 @@ impl App {
             Method::AgentHistoryRehydrate(params) => {
                 return self.handle_agent_history_rehydrate(request.id, params);
             }
-            Method::AgentHandoffPrepare(_) | Method::AgentHandoffImport(_) => {
+            Method::AgentHandoffPrepare(_)
+            | Method::AgentHandoffImport(_)
+            | Method::AgentHandoffSync(_) => {
                 return responses::encode_error(
                     request.id,
                     "invalid_request",

@@ -7,7 +7,7 @@ use crate::api::schema::{
     Request,
 };
 
-pub(super) const LEAVES: &[&str] = &["history", "rehydrate", "forget", "steal"];
+pub(super) const LEAVES: &[&str] = &["history", "rehydrate", "forget", "steal", "pickup", "sync"];
 
 pub(super) fn history_command() -> Command {
     Command::new("history")
@@ -77,6 +77,43 @@ pub(super) fn steal_command() -> Command {
         .arg(flag("no-focus", "Do not switch to the new tab"))
 }
 
+pub(super) fn pickup_command() -> Command {
+    Command::new("pickup")
+        .about("Resume an agent checkpointed to the handoff mirror by another machine")
+        .long_about(
+            "Lists the checkpoints in the handoff mirror (handoff.toml `remote`) for the \
+             repository in the current directory. With an ID (or --latest), applies that \
+             checkpoint to this checkout and resumes the agent here. Use it when the \
+             source machine is asleep; when it is awake, `herdr agent steal` also ends \
+             the source copy.",
+        )
+        .arg(
+            Arg::new("id")
+                .value_name("ID")
+                .help("Checkpoint id from the listing"),
+        )
+        .arg(flag("latest", "Pick the newest checkpoint"))
+        .arg(
+            Arg::new("repo")
+                .long("repo")
+                .value_name("PATH")
+                .help("Repository checkout to use instead of the current directory"),
+        )
+        .arg(flag(
+            "allow-dirty",
+            "Apply even if the local checkout has uncommitted changes",
+        ))
+        .arg(flag(
+            "overwrite-transcript",
+            "Replace a newer or diverged local transcript copy",
+        ))
+        .arg(flag("no-focus", "Do not switch to the new tab"))
+}
+
+pub(super) fn sync_command() -> Command {
+    Command::new("sync").about("Checkpoint every live agent now and push to the handoff mirror")
+}
+
 fn flag(name: &'static str, help: &'static str) -> Arg {
     Arg::new(name)
         .long(name)
@@ -92,6 +129,8 @@ pub(super) fn run(args: &[String]) -> std::io::Result<i32> {
         "history" => history_command(),
         "rehydrate" => rehydrate_command(),
         "steal" => steal_command(),
+        "pickup" => pickup_command(),
+        "sync" => sync_command(),
         _ => forget_command(),
     }
     .bin_name(format!("herdr agent {leaf}"));
@@ -103,6 +142,8 @@ pub(super) fn run(args: &[String]) -> std::io::Result<i32> {
         "history" => history(&matches),
         "rehydrate" => rehydrate(&matches),
         "steal" => steal(&matches),
+        "pickup" => pickup(&matches),
+        "sync" => sync(),
         _ => forget(&matches),
     }
 }
@@ -220,6 +261,112 @@ fn forget(matches: &ArgMatches) -> std::io::Result<i32> {
         id: "cli:agent:forget".into(),
         method: Method::AgentHistoryForget(target),
     })?)
+}
+
+fn sync() -> std::io::Result<i32> {
+    let response = super::send_request(&Request {
+        id: "cli:agent:sync".into(),
+        method: Method::AgentHandoffSync(EmptyParams::default()),
+    })?;
+    if response.get("error").is_some() {
+        return super::print_response(&response);
+    }
+    let result = &response["result"];
+    println!(
+        "checkpointed {} session(s)",
+        result["checkpoints"].as_u64().unwrap_or(0)
+    );
+    for url in result["pushed"].as_array().into_iter().flatten() {
+        println!("pushed {}", url.as_str().unwrap_or_default());
+    }
+    let errors: Vec<_> = result["errors"].as_array().into_iter().flatten().collect();
+    for error in &errors {
+        eprintln!("error: {}", error.as_str().unwrap_or_default());
+    }
+    Ok(i32::from(!errors.is_empty()))
+}
+
+fn pickup(matches: &ArgMatches) -> std::io::Result<i32> {
+    use crate::agent_handoff::mirror::{fetch_checkpoints, HandoffConfig};
+    use crate::agent_handoff::steal::{pickup, StealOptions};
+    crate::platform::begin_cli_output();
+    let config = HandoffConfig::load();
+    let Some(remote) = config.remote.as_deref() else {
+        eprintln!(
+            "pickup: no handoff mirror configured; set `remote` in {}",
+            HandoffConfig::path().display()
+        );
+        return Ok(2);
+    };
+    let repo = match matches.get_one::<String>("repo") {
+        Some(path) => std::path::PathBuf::from(path),
+        None => std::env::current_dir()?,
+    };
+    let (url, found) = match fetch_checkpoints(remote, &repo) {
+        Ok(found) => found,
+        Err(err) => {
+            eprintln!("pickup: {err}");
+            return Ok(1);
+        }
+    };
+    let key_of = |ref_name: &str| {
+        ref_name
+            .strip_prefix(crate::agent_handoff::checkpoint::REF_PREFIX)
+            .unwrap_or(ref_name)
+            .to_string()
+    };
+    let wanted = matches.get_one::<String>("id");
+    let chosen = if matches.get_flag("latest") {
+        found.first()
+    } else if let Some(id) = wanted {
+        found.iter().find(|c| &key_of(&c.ref_name) == id)
+    } else {
+        None
+    };
+    let Some(checkpoint) = chosen else {
+        if let Some(id) = wanted {
+            eprintln!("pickup: no checkpoint {id} in {url}");
+            return Ok(1);
+        }
+        if found.is_empty() {
+            println!("no checkpoints in {url}");
+            return Ok(0);
+        }
+        let now = crate::agent_handoff::now_ms();
+        for c in &found {
+            println!(
+                "{:<18} {:>6}  {:<12} {:<10} {}",
+                key_of(&c.ref_name),
+                format_age(now.saturating_sub(c.bundle.created_at_ms)),
+                c.bundle.machine.as_deref().unwrap_or("?"),
+                c.bundle.session.agent,
+                c.bundle.source_cwd
+            );
+        }
+        return Ok(0);
+    };
+    let destination = super::target::api_client()?;
+    let options = StealOptions {
+        force: false,
+        allow_dirty: matches.get_flag("allow-dirty"),
+        overwrite_transcript: matches.get_flag("overwrite-transcript"),
+        focus: !matches.get_flag("no-focus"),
+    };
+    match pickup(checkpoint, &url, &destination, &options, &mut |step| {
+        eprintln!("{step}…")
+    }) {
+        Ok(outcome) => {
+            println!(
+                "{} resumed in {} (pane {})",
+                outcome.agent, outcome.cwd, outcome.pane_id
+            );
+            Ok(0)
+        }
+        Err(err) => {
+            eprintln!("pickup: {err}");
+            Ok(1)
+        }
+    }
 }
 
 fn format_age(ms: u64) -> String {

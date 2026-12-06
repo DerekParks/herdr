@@ -427,6 +427,21 @@ impl HeadlessServer {
             },
         );
 
+        // Fork: checkpoint agent sessions (and push them) before the host sleeps.
+        let _host_sleep = crate::agent_handoff::mirror::HandoffConfig::load()
+            .sleep_sync_enabled()
+            .then(|| {
+                let notify = self.server_event_tx.clone();
+                crate::platform::HostSleepMonitor::start(
+                    std::sync::Arc::new(move |budget| {
+                        let (done, wait) = tokio::sync::oneshot::channel();
+                        let _ = notify.try_send(ServerEvent::HostSleeping { budget, done });
+                        wait
+                    }),
+                    crate::agent_handoff::mirror::SLEEP_SYNC_BUDGET,
+                )
+            });
+
         let mut needs_render = true;
         let mut needs_full_render = true;
         let mut needs_graphics_render = false;
@@ -2654,6 +2669,21 @@ impl HeadlessServer {
                 };
                 client.take_deferred_render() != DeferredRender::None
             }
+            ServerEvent::HostSleeping { budget, done } => {
+                // Leave headroom to release the inhibitor inside the budget.
+                let deadline = std::time::Instant::now()
+                    + budget.saturating_sub(std::time::Duration::from_millis(300));
+                self.app.start_handoff_sync(Some(deadline), move |report| {
+                    tracing::info!(
+                        checkpoints = report.checkpoints,
+                        pushed = report.pushed.len(),
+                        errors = ?report.errors,
+                        "pre-sleep handoff sync"
+                    );
+                    let _ = done.send(());
+                });
+                false
+            }
             ServerEvent::QuitSignal => {
                 // The quit check at the top of the loop handles this.
                 // No render needed — the next iteration will initiate shutdown.
@@ -3039,6 +3069,7 @@ impl HeadlessServer {
             &msg.request.method,
             api::schema::Method::AgentHandoffPrepare(_)
                 | api::schema::Method::AgentHandoffImport(_)
+                | api::schema::Method::AgentHandoffSync(_)
         ) {
             self.app
                 .handle_deferred_handoff_api_request(msg.request, msg.respond_to);

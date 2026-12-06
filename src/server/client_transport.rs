@@ -531,6 +531,11 @@ impl ClientWriterQueue {
 /// Internal event sent from client transport threads to the main event loop.
 #[derive(Debug)]
 pub(crate) enum ServerEvent {
+    /// Fork: the host is about to sleep; checkpoint agents, then signal `done`.
+    HostSleeping {
+        budget: std::time::Duration,
+        done: tokio::sync::oneshot::Sender<()>,
+    },
     /// A new client completed the handshake.
     ClientConnected {
         client_id: u64,

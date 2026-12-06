@@ -122,6 +122,40 @@ impl HostShutdownIntentCell {
     }
 }
 
+/// Fork: runs before host sleep with the time budget; resolves when done.
+pub(crate) type SleepHook =
+    std::sync::Arc<dyn Fn(std::time::Duration) -> tokio::sync::oneshot::Receiver<()> + Send + Sync>;
+
+/// Fork: holds off host sleep briefly so the server can checkpoint agents.
+pub(crate) struct HostSleepMonitor {
+    task: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl HostSleepMonitor {
+    pub(crate) fn start(on_sleep: SleepHook, budget: std::time::Duration) -> Self {
+        Self {
+            task: monitor_host_sleep(on_sleep, budget),
+        }
+    }
+}
+
+impl Drop for HostSleepMonitor {
+    fn drop(&mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+    }
+}
+
+// macOS (IOKit kIOMessageSystemWillSleep) and Windows are not wired yet.
+#[cfg(not(target_os = "linux"))]
+fn monitor_host_sleep(
+    _on_sleep: SleepHook,
+    _budget: std::time::Duration,
+) -> Option<tokio::task::JoinHandle<()>> {
+    None
+}
+
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn monitor_host_shutdown(
     _requested: std::sync::Arc<std::sync::atomic::AtomicBool>,
