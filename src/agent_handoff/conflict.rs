@@ -20,6 +20,10 @@ pub(crate) struct PendingConflict {
     pub claim: Claim,
     /// The frozen process group, to continue on resolution.
     pub frozen_pgid: Option<u32>,
+    /// The session identity at freeze time. An agent that suspends itself
+    /// hands the pane back to its shell, which reads as the agent exiting;
+    /// `keep` restores the identity.
+    pub session: Option<crate::api::schema::AgentSessionInfo>,
 }
 
 #[derive(Debug, Default)]
@@ -57,6 +61,7 @@ impl HandoffConflicts {
                     claim_commit: commit.clone(),
                     claim: claim.clone(),
                     frozen_pgid: None,
+                    session: None,
                 })
             })
             .collect()
@@ -82,6 +87,10 @@ impl HandoffConflicts {
     }
 
     /// Drop conflicts whose terminal no longer exists.
+    pub(crate) fn is_pending_terminal(&self, terminal_id: &TerminalId) -> bool {
+        self.pending.iter().any(|p| &p.terminal_id == terminal_id)
+    }
+
     pub(crate) fn retain_terminals(&mut self, exists: impl Fn(&TerminalId) -> bool) {
         self.pending.retain(|p| exists(&p.terminal_id));
     }

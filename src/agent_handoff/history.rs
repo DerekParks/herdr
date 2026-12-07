@@ -98,6 +98,11 @@ impl AgentSessionHistory {
         if self.stopped {
             return;
         }
+        // A frozen agent that suspended itself looks exited until the
+        // conflict is resolved; keep its session live meanwhile.
+        if observation.is_none() && self.conflicts.is_pending_terminal(terminal_id) {
+            return;
+        }
         match (self.live.get_mut(terminal_id), observation) {
             (None, None) => {}
             (None, Some(observation)) => {
@@ -334,6 +339,39 @@ mod tests {
 
     fn ids(history: &AgentSessionHistory) -> Vec<String> {
         history.entries().map(|e| e.session.value.clone()).collect()
+    }
+
+    #[test]
+    fn frozen_conflict_keeps_session_live_until_resolved_as_handed_off() {
+        let mut history = AgentSessionHistory::default();
+        let t = terminal("frozen");
+        history.observe(&t, Some(observation("a")), true, 10);
+        history
+            .conflicts
+            .add(super::super::conflict::PendingConflict {
+                key: "claude-a".into(),
+                terminal_id: t.clone(),
+                claim_commit: "c1".into(),
+                claim: super::super::mirror::Claim {
+                    machine: "laptop".into(),
+                    from_machine: Some("desktop".into()),
+                    from_generation: 1,
+                    taken_at_ms: 5,
+                },
+                frozen_pgid: Some(42),
+                session: Some(session("a")),
+            });
+
+        // The agent suspended itself: its shell owns the pane again.
+        history.observe(&t, None, false, 20);
+        assert!(ids(&history).is_empty(), "still live while unresolved");
+
+        history.conflicts.take("claude-a", false);
+        history.mark_handed_off(&t, "laptop".into());
+        history.terminal_removed(&t, 30);
+        let entry = history.entries().next().expect("entry");
+        assert_eq!(entry.reason, AgentHistoryEndReason::HandedOff);
+        assert_eq!(entry.moved_to.as_deref(), Some("laptop"));
     }
 
     #[test]

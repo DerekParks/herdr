@@ -750,6 +750,11 @@ impl App {
             .detect(&live, found, &me);
         let changed = !raised.is_empty();
         for mut conflict in raised {
+            conflict.session = self
+                .state
+                .terminals
+                .get(&conflict.terminal_id)
+                .and_then(crate::agent_handoff::terminal_session_identity);
             conflict.frozen_pgid = self.freeze_terminal_agent(&conflict.terminal_id);
             tracing::warn!(
                 session = %conflict.key,
@@ -884,8 +889,12 @@ impl App {
                 crate::api::schema::AgentHandoffConflict {
                     key: conflict.key.clone(),
                     pane_id,
-                    agent: terminal
-                        .and_then(crate::agent_handoff::terminal_session_identity)
+                    agent: conflict
+                        .session
+                        .clone()
+                        .or_else(|| {
+                            terminal.and_then(crate::agent_handoff::terminal_session_identity)
+                        })
                         .map(|session| session.agent)
                         .unwrap_or_default(),
                     cwd: terminal
@@ -898,6 +907,30 @@ impl App {
             })
             .collect();
         encode_success(id, ResponseResult::AgentHandoffConflicts { conflicts })
+    }
+
+    /// Put back the identity a self-suspended agent lost, so the kept
+    /// session can still be checkpointed, stolen or resumed.
+    fn restore_conflict_session(
+        &mut self,
+        conflict: &crate::agent_handoff::conflict::PendingConflict,
+    ) {
+        let Some(session) = &conflict.session else {
+            return;
+        };
+        let Some(terminal) = self.state.terminals.get_mut(&conflict.terminal_id) else {
+            return;
+        };
+        if crate::agent_handoff::terminal_session_identity(terminal).is_none() {
+            terminal.set_persisted_agent_session(crate::agent_resume::PersistedAgentSession {
+                source: session.source.clone(),
+                agent: session.agent.clone(),
+                session_ref: crate::agent_resume::AgentSessionRef {
+                    kind: session.kind,
+                    value: session.value.clone(),
+                },
+            });
+        }
     }
 
     pub(super) fn handle_agent_handoff_resolve(
@@ -919,6 +952,9 @@ impl App {
                 format!("no pending handoff conflict for {}", params.key),
             );
         };
+        if keep {
+            self.restore_conflict_session(&conflict);
+        }
         if let Some(pgid) = conflict.frozen_pgid {
             if keep {
                 self.resume_frozen_agent(&conflict.terminal_id, pgid);
