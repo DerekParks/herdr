@@ -154,8 +154,8 @@ impl Drop for HostSleepMonitor {
     }
 }
 
-// macOS (IOKit kIOMessageSystemWillSleep) and Windows are not wired yet.
-#[cfg(not(target_os = "linux"))]
+// Windows is not wired yet.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn monitor_host_sleep(
     _on_sleep: SleepHook,
     _on_wake: WakeHook,

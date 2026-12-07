@@ -31,6 +31,9 @@ mod shutdown;
 pub(crate) use shutdown::monitor_host_shutdown;
 mod power;
 pub(crate) use power::monitor_host_power;
+// Fork: checkpoint agents before host sleep.
+mod sleep_hold;
+pub(crate) use sleep_hold::monitor_host_sleep;
 
 mod launchd_spawn;
 pub(crate) use launchd_spawn::{leave_launchd_job, spawn_launchd_job};

@@ -357,7 +357,7 @@ pub(crate) fn fetch_claims(remote: &str, repo_root: &Path) -> Result<Vec<FoundCl
     Ok(found)
 }
 
-/// Budget for the pre-sleep job; logind's default delay cap is 5 seconds.
+/// Budget for the pre-sleep job; logind's default delay cap is 5 seconds (macOS waits up to 30).
 pub(crate) const SLEEP_SYNC_BUDGET: Duration = Duration::from_millis(4500);
 
 #[cfg(test)]
