@@ -408,6 +408,37 @@ mod tests {
         assert!(prompt.contains("laptop") && prompt.contains("herdr agent sync-done"));
         assert!(prompt.contains(&repo.join(".herdr/sync.md").display().to_string()));
         assert_eq!(status(&mut app, false)["result"]["state"], "pending");
+        assert_eq!(
+            status(&mut app, false)["result"]["agent_blocked"],
+            serde_json::Value::Null
+        );
+
+        let terminal_id = app.state.workspaces[0]
+            .terminal_id(pane_id)
+            .unwrap()
+            .clone();
+        let set_state = |app: &mut App, state| {
+            app.state
+                .terminals
+                .get_mut(terminal_id.as_str())
+                .unwrap()
+                .state = state;
+        };
+        set_state(&mut app, crate::detect::AgentState::Blocked);
+        assert_eq!(status(&mut app, false)["result"]["agent_blocked"], true);
+        let refused = request(
+            &mut app,
+            Method::AgentHandoffSyncBegin(AgentHandoffSyncBeginParams {
+                target: pane.clone(),
+                to: None,
+                force: true,
+            }),
+        );
+        assert_eq!(
+            refused["error"]["code"], "agent_blocked",
+            "never type the prompt into an open question, even with force"
+        );
+        set_state(&mut app, crate::detect::AgentState::Idle);
 
         assert_eq!(done(&mut app, Some("  "))["result"]["type"], "ok");
         let failed = status(&mut app, false);

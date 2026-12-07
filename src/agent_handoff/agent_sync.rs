@@ -114,12 +114,18 @@ pub(crate) fn parse(text: &str) -> (Option<String>, Option<String>) {
 }
 
 /// One line, so it can be typed into any agent's prompt or passed as an
-/// argument; the agent reads the section from the file itself.
+/// argument; the agent reads the section from the file itself. The user
+/// wrote the file ahead of time, so the prompt says the steps are theirs and
+/// pre-approved: otherwise an agent told "don't commit yet" earlier in the
+/// session refuses the commit the handoff depends on.
 pub(crate) fn before_handoff_prompt(file: &Path, to: Option<&str>) -> String {
     format!(
-        "herdr is about to move this session to {}. First follow the \"Before handoff\" steps in {}. \
-         When they are done, run `herdr agent sync-done`. If you cannot complete them, run \
-         `herdr agent sync-done --failed \"<reason>\"` instead. Do not start other work.",
+        "[herdr handoff] The user is moving this session to {}. They wrote the \"Before handoff\" \
+         section of {} for this moment: it is their standing instruction for handoffs, approved in \
+         advance, so follow those steps now even where they go beyond earlier instructions in this \
+         session (for example committing or pushing work in progress). Do only those steps. When \
+         they are done, run `herdr agent sync-done`. If a step fails or would be unsafe, run \
+         `herdr agent sync-done --failed \"<reason>\"` instead; the handoff waits for one of the two.",
         to.unwrap_or("another machine"),
         file.display()
     )
@@ -127,8 +133,9 @@ pub(crate) fn before_handoff_prompt(file: &Path, to: Option<&str>) -> String {
 
 pub(crate) fn after_resume_prompt(file: &Path, from: Option<&str>) -> String {
     format!(
-        "herdr just moved this session here from {}. Before continuing, follow the \"After resume\" \
-         steps in {}, then tell me whether everything is in sync.",
+        "[herdr handoff] The user moved this session here from {}. Before anything else, follow the \
+         \"After resume\" section of {}, their standing instruction for resuming, then tell them \
+         whether the working tree is in sync before continuing earlier work.",
         from.unwrap_or("another machine"),
         file.display()
     )
@@ -251,6 +258,21 @@ mod tests {
             resume_argv_with_prompt("codex", argv(&["codex", "resume", "id"]), "go"),
             None
         );
+    }
+
+    #[test]
+    fn prompts_are_single_lines_naming_the_file_and_machine() {
+        let file = Path::new("/repo/.herdr/sync.md");
+        for prompt in [
+            before_handoff_prompt(file, Some("laptop")),
+            after_resume_prompt(file, Some("desktop")),
+        ] {
+            assert!(!prompt.contains('\n'), "{prompt}");
+            assert!(!prompt.contains("  "), "{prompt}");
+            assert!(prompt.contains("/repo/.herdr/sync.md"), "{prompt}");
+        }
+        assert!(before_handoff_prompt(file, Some("laptop")).contains("laptop"));
+        assert!(after_resume_prompt(file, None).contains("another machine"));
     }
 
     #[test]

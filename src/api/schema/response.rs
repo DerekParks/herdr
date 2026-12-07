@@ -324,6 +324,10 @@ pub enum ResponseResult {
         state: super::agent_history::AgentHandoffSyncState,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,
+        /// The agent is waiting for someone to answer it (e.g. a permission
+        /// prompt), so the steps cannot finish until they do.
+        #[serde(default, skip_serializing_if = "super::is_false")]
+        agent_blocked: bool,
     },
     AgentHandoffSynced {
         checkpoints: usize,

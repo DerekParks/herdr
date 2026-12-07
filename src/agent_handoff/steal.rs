@@ -323,9 +323,23 @@ fn agent_sync(
         )
     };
     let deadline = Instant::now() + options.sync_timeout;
+    let mut told_blocked = false;
     loop {
         std::thread::sleep(POLL_INTERVAL);
         let current = status(false)?;
+        let blocked = current["agent_blocked"].as_bool().unwrap_or(false);
+        if blocked != told_blocked {
+            told_blocked = blocked;
+            progress(&if blocked {
+                format!(
+                    "{agent} on {} is waiting for an answer (likely a permission prompt); \
+                     respond there and the handoff continues",
+                    source.label
+                )
+            } else {
+                "answered; waiting for the agent to finish its steps".to_string()
+            });
+        }
         match current["state"].as_str() {
             Some("done") => {
                 progress("the agent finished syncing");

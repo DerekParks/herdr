@@ -11538,6 +11538,10 @@
             },
             {
               "properties": {
+                "agent_blocked": {
+                  "description": "The agent is waiting for someone to answer it (e.g. a permission\nprompt), so the steps cannot finish until they do.",
+                  "type": "boolean"
+                },
                 "message": {
                   "type": [
                     "string",

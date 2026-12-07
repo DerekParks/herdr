@@ -177,6 +177,14 @@ impl App {
                 )
             })
         });
+        // Typing into an open question would answer it, so even force waits.
+        if prompt.is_some() && terminal.state == crate::detect::AgentState::Blocked {
+            return encode_error(
+                id,
+                "agent_blocked",
+                "the agent is waiting for an answer; respond to it before handing off",
+            );
+        }
         if prompt.is_some() && !params.force && terminal.state == crate::detect::AgentState::Working
         {
             return encode_error(
@@ -267,6 +275,11 @@ impl App {
         if params.cancel {
             sync_waits.end(&terminal_id);
         }
+        let agent_blocked = self
+            .state
+            .terminals
+            .get(terminal_id.as_str())
+            .is_some_and(|terminal| terminal.state == crate::detect::AgentState::Blocked);
         let (state, message) = match state {
             SyncState::Pending => (AgentHandoffSyncState::Pending, None),
             SyncState::Done => (AgentHandoffSyncState::Done, None),
@@ -274,7 +287,11 @@ impl App {
         };
         encode_success(
             id,
-            ResponseResult::AgentHandoffSyncStatus { state, message },
+            ResponseResult::AgentHandoffSyncStatus {
+                state,
+                message,
+                agent_blocked,
+            },
         )
     }
 
