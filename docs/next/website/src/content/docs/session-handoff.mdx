@@ -21,10 +21,9 @@ Build and install the fork on every machine you want to hand sessions between. B
 git clone -b feat/session-handoff https://github.com/DerekParks/herdr.git
 cd herdr
 just install-fork            # installs to ~/.local/bin/herdr
-herdr server stop            # then start herdr again to run the new server
 ```
 
-The first time it replaces an upstream binary, `install-fork` keeps that binary as `herdr.upstream`. Fork builds do not offer upstream updates, and `herdr update` refuses to run, because an upstream build would remove session handoff. To update, run `git pull && just install-fork`.
+If a server is running, `install-fork` hands it off to the new binary. Open panes and the processes in them keep running, the same way as an upstream `herdr update --handoff`. The first time it replaces an upstream binary, `install-fork` keeps that binary as `herdr.upstream`. Fork builds do not offer upstream updates, and `herdr update` refuses to run, because an upstream build would remove session handoff. To update, run `git pull && just install-fork`.
 
 Then install the agent integration on each machine, so Herdr knows which session each pane is running:
 

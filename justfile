@@ -261,8 +261,9 @@ release $version $preview:
 default-config:
     cargo run --release --locked -- --default-config
 
-# Fork: build the session-handoff release and install it over `dest`. The first
-# upstream binary replaced is kept as `<dest>.upstream` for rollback.
+# Fork: build the session-handoff release, install it over `dest` (the first
+# upstream binary replaced is kept as `<dest>.upstream`), and live-hand-off a
+# running server to it so open panes survive.
 [unix]
 install-fork dest="~/.local/bin/herdr":
     #!/usr/bin/env bash
@@ -278,4 +279,9 @@ install-fork dest="~/.local/bin/herdr":
     install -m 755 target/release/herdr "$dest.new"
     mv -f "$dest.new" "$dest"
     echo "installed $("$dest" --version) at $dest"
-    echo "restart the server to run it: herdr server stop, then herdr"
+    # Move a running server onto the new binary; panes and their processes stay up.
+    if "$dest" pane list >/dev/null 2>&1; then
+        "$dest" server live-handoff --import-exe "$dest"
+    else
+        echo "no server running; the next \`herdr\` starts one on this binary"
+    fi
