@@ -19,8 +19,9 @@ pub(crate) use super::unix_common::{
     create_remote_ssh_config_file, hostname, local_datetime, remote_bridge_endpoint_path,
     remote_private_temp_base, remote_reattach_argument, remote_reattach_program,
     remote_ssh_config_paths, set_default_plugin_pane_pwd, set_process_group_frozen,
-    shutdown_client_stream, status_commands_supported, wait_client_stream_readable,
-    write_client_stream, ClientStreamReader, PinnedSshControlSocket, StatusCommandGuard,
+    shutdown_client_stream, status_commands_supported, suspend_process_group,
+    wait_client_stream_readable, write_client_stream, ClientStreamReader, PinnedSshControlSocket,
+    StatusCommandGuard,
 };
 
 mod bootstrap;

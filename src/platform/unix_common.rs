@@ -561,6 +561,21 @@ pub(crate) fn set_process_group_frozen(pgid: u32, frozen: bool) -> std::io::Resu
     }
 }
 
+/// Fork: ask a process group to suspend itself (SIGTSTP), as Ctrl-Z would.
+/// Agents that handle it restore the terminal before stopping.
+pub(crate) fn suspend_process_group(pgid: u32) -> std::io::Result<()> {
+    let pgid = libc::pid_t::try_from(pgid)
+        .ok()
+        .filter(|pgid| *pgid > 1)
+        .ok_or_else(|| std::io::Error::other("invalid process group"))?;
+    // SAFETY: kill has no memory-safety preconditions; a negative pid targets the group.
+    if unsafe { libc::kill(-pgid, libc::SIGTSTP) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
 /// The machine's node name, as shown by tmux's `#h`.
 pub(crate) fn hostname() -> Option<String> {
     let mut buffer = [0_u8; 256];

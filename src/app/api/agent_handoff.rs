@@ -656,6 +656,41 @@ fn spawn_named(name: &str, job: impl FnOnce() + Send + 'static) {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SuspendRequest {
+    /// Claude suspends on the Ctrl-Z key, not on an external SIGTSTP.
+    CtrlZKey,
+    /// pi treats an external SIGTSTP like Ctrl-Z.
+    Sigtstp,
+    /// Unknown agents are stopped outright.
+    None,
+}
+
+/// How to ask `agent` to suspend itself cleanly, restoring the terminal.
+fn suspend_request(agent: Option<&str>) -> SuspendRequest {
+    match agent {
+        Some("claude") => SuspendRequest::CtrlZKey,
+        Some("pi") => SuspendRequest::Sigtstp,
+        _ => SuspendRequest::None,
+    }
+}
+
+/// After asking an agent to suspend: once it stops, its shell holds the
+/// terminal again. If that has not happened in time, stop it outright.
+fn stop_if_still_running(child: u32, pgid: u32) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while std::time::Instant::now() < deadline {
+        if crate::detect::foreground_process_group_id(child) != Some(pgid) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    tracing::info!(pgid, "agent did not suspend itself; stopping it");
+    if let Err(err) = crate::platform::set_process_group_frozen(pgid, true) {
+        tracing::warn!(err = %err, pgid, "could not freeze conflicting agent");
+    }
+}
+
 /// A live session to check for claims: key, terminal, cwd.
 pub(crate) type ClaimTarget = (String, crate::terminal::TerminalId, PathBuf);
 
@@ -791,6 +826,34 @@ impl App {
         // Never stop the pane's own shell group: that is not the agent.
         if pgid == child {
             return None;
+        }
+        // A hard stop leaves the agent's raw mode and keyboard protocol on
+        // the terminal, and nothing restores them after `fg`. Agents known
+        // to suspend cleanly are asked first, the way Ctrl-Z would.
+        let agent = self
+            .state
+            .terminals
+            .get(terminal_id)
+            .and_then(crate::agent_handoff::terminal_session_identity)
+            .map(|session| session.agent);
+        let asked = match suspend_request(agent.as_deref()) {
+            SuspendRequest::CtrlZKey => {
+                self.terminal_runtimes
+                    .get(terminal_id)
+                    .is_some_and(|runtime| {
+                        runtime
+                            .try_send_bytes(bytes::Bytes::from_static(b"\x1a"))
+                            .is_ok()
+                    })
+            }
+            SuspendRequest::Sigtstp => crate::platform::suspend_process_group(pgid).is_ok(),
+            SuspendRequest::None => false,
+        };
+        if asked {
+            spawn_named("herdr-handoff-freeze", move || {
+                stop_if_still_running(child, pgid)
+            });
+            return Some(pgid);
         }
         match crate::platform::set_process_group_frozen(pgid, true) {
             Ok(()) => Some(pgid),
@@ -1042,5 +1105,18 @@ impl App {
                 pane_id: launched.pane_id,
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn known_agents_are_asked_to_suspend_before_a_hard_stop() {
+        assert_eq!(suspend_request(Some("claude")), SuspendRequest::CtrlZKey);
+        assert_eq!(suspend_request(Some("pi")), SuspendRequest::Sigtstp);
+        assert_eq!(suspend_request(Some("codex")), SuspendRequest::None);
+        assert_eq!(suspend_request(None), SuspendRequest::None);
     }
 }
