@@ -50,6 +50,8 @@ pub(crate) struct AgentSessionHistory {
     handoffs: HashMap<TerminalId, String>,
     /// Sessions running here that another machine picked up meanwhile.
     pub(crate) conflicts: super::conflict::HandoffConflicts,
+    /// Steals waiting on an agent's `Before handoff` steps.
+    pub(crate) sync_waits: super::agent_sync::SyncWaits,
 }
 
 pub(crate) fn history_entry_id(session: &AgentSessionInfo) -> String {
@@ -137,6 +139,7 @@ impl AgentSessionHistory {
             self.push_ended(old, reason, moved_to, now_ms);
         }
         self.handoffs.remove(terminal_id);
+        self.sync_waits.end(terminal_id);
     }
 
     /// The next end of this terminal's session is a handoff to `to`.

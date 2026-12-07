@@ -93,6 +93,10 @@ pub struct AgentHandoffBundle {
     /// Transcript file paths inside the checkpoint, relative to `transcript/`.
     #[serde(default)]
     pub transcript_files: Vec<String>,
+    /// The repository has a `sync.md`: its files move by other means, so the
+    /// snapshot holds only HEAD and is not applied on import.
+    #[serde(default, skip_serializing_if = "super::is_false")]
+    pub files_synced_by_agent: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -148,6 +152,46 @@ pub struct AgentHandoffLaunchParams {
     pub workspace_id: Option<String>,
     #[serde(default = "default_true")]
     pub focus: bool,
+    /// Machine the session came from; set for handoffs, so the resumed agent
+    /// gets this machine's `sync.md` `After resume` steps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_machine: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AgentHandoffSyncBeginParams {
+    /// Agent pane id or agent name.
+    pub target: String,
+    /// Display name of the receiving machine, for the agent's prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    /// Begin even if the agent is mid-turn.
+    #[serde(default)]
+    pub force: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AgentHandoffSyncDoneParams {
+    pub pane_id: String,
+    /// Why the `Before handoff` steps could not be completed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AgentHandoffSyncStatusParams {
+    pub pane_id: String,
+    /// Stop waiting: forget the request so a late answer is refused.
+    #[serde(default)]
+    pub cancel: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentHandoffSyncState {
+    Pending,
+    Done,
+    Failed,
 }
 
 /// A session running here that another machine picked up from the mirror

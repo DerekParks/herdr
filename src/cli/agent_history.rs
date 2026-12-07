@@ -16,6 +16,7 @@ pub(super) const LEAVES: &[&str] = &[
     "sync",
     "conflicts",
     "resolve",
+    "sync-done",
 ];
 
 pub(super) fn history_command() -> Command {
@@ -84,6 +85,35 @@ pub(super) fn steal_command() -> Command {
         .arg(flag("allow-dirty", "Apply even if the local checkout has uncommitted changes"))
         .arg(flag("overwrite-transcript", "Replace a newer or diverged local transcript copy"))
         .arg(flag("no-focus", "Do not switch to the new tab"))
+        .arg(
+            Arg::new("sync-timeout")
+                .long("sync-timeout")
+                .value_name("SECS")
+                .value_parser(clap::value_parser!(u64))
+                .help("How long the source agent gets for its sync.md \"Before handoff\" steps (default: handoff.toml sync_timeout_secs, else 600)"),
+        )
+}
+
+pub(super) fn sync_done_command() -> Command {
+    Command::new("sync-done")
+        .about("Report that this agent finished its sync.md \"Before handoff\" steps")
+        .long_about(
+            "Run by an agent when herdr asks it to follow the \"Before handoff\" steps in \
+             sync.md during a steal. Without --failed the steal continues; with --failed it \
+             stops and the agent keeps running on this machine.",
+        )
+        .arg(
+            Arg::new("failed")
+                .long("failed")
+                .value_name("REASON")
+                .help("The steps could not be completed; stop the steal"),
+        )
+        .arg(
+            Arg::new("pane")
+                .long("pane")
+                .value_name("PANE_ID")
+                .help("Pane the agent runs in (default: $HERDR_PANE_ID)"),
+        )
 }
 
 pub(super) fn pickup_command() -> Command {
@@ -165,6 +195,7 @@ pub(super) fn run(args: &[String]) -> std::io::Result<i32> {
         "sync" => sync_command(),
         "conflicts" => conflicts_command(),
         "resolve" => resolve_command(),
+        "sync-done" => sync_done_command(),
         _ => forget_command(),
     }
     .bin_name(format!("herdr agent {leaf}"));
@@ -180,6 +211,7 @@ pub(super) fn run(args: &[String]) -> std::io::Result<i32> {
         "sync" => sync(),
         "conflicts" => conflicts(&matches),
         "resolve" => resolve(&matches),
+        "sync-done" => sync_done(&matches),
         _ => forget(&matches),
     }
 }
@@ -209,6 +241,10 @@ fn steal(matches: &ArgMatches) -> std::io::Result<i32> {
         allow_dirty: matches.get_flag("allow-dirty"),
         overwrite_transcript: matches.get_flag("overwrite-transcript"),
         focus: !matches.get_flag("no-focus"),
+        sync_timeout: matches
+            .get_one::<u64>("sync-timeout")
+            .map(|secs| std::time::Duration::from_secs(*secs))
+            .unwrap_or_else(|| crate::agent_handoff::mirror::HandoffConfig::load().sync_timeout()),
     };
     match steal(&source, &agent, &destination, &options, &mut |step| {
         eprintln!("{step}…")
@@ -353,6 +389,24 @@ fn resolve(matches: &ArgMatches) -> std::io::Result<i32> {
     })?)
 }
 
+fn sync_done(matches: &ArgMatches) -> std::io::Result<i32> {
+    let Some(pane_id) = matches
+        .get_one::<String>("pane")
+        .cloned()
+        .or_else(super::target::caller_pane_id)
+    else {
+        eprintln!("sync-done: not inside a herdr pane; pass --pane");
+        return Ok(2);
+    };
+    super::print_response(&super::send_request(&Request {
+        id: "cli:agent:sync-done".into(),
+        method: Method::AgentHandoffSyncDone(crate::api::schema::AgentHandoffSyncDoneParams {
+            pane_id,
+            failed: matches.get_one::<String>("failed").cloned(),
+        }),
+    })?)
+}
+
 fn sync() -> std::io::Result<i32> {
     let response = super::send_request(&Request {
         id: "cli:agent:sync".into(),
@@ -441,6 +495,8 @@ fn pickup(matches: &ArgMatches) -> std::io::Result<i32> {
         allow_dirty: matches.get_flag("allow-dirty"),
         overwrite_transcript: matches.get_flag("overwrite-transcript"),
         focus: !matches.get_flag("no-focus"),
+        // A pickup has no live source agent to sync.
+        sync_timeout: std::time::Duration::ZERO,
     };
     match pickup(checkpoint, &url, &destination, &options, &mut |step| {
         eprintln!("{step}…")

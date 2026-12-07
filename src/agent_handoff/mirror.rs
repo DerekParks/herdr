@@ -10,6 +10,7 @@
 //! sleep_sync = true                      # checkpoint + push before sleep
 //! repo_roots = ["~/projects", "~/src"]   # where to find checkouts by origin
 //! machine = "desktop"                    # name in checkpoints (default: hostname)
+//! sync_timeout_secs = 600                # wait for sync.md "Before handoff" steps
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -30,6 +31,9 @@ pub(crate) struct HandoffConfig {
     pub repo_roots: Vec<String>,
     /// Name this machine goes by in checkpoints and claims (default: hostname).
     pub machine: Option<String>,
+    /// How long a steal waits for the source agent's `sync.md`
+    /// `Before handoff` steps.
+    pub sync_timeout_secs: Option<u64>,
 }
 
 impl HandoffConfig {
@@ -51,6 +55,12 @@ impl HandoffConfig {
 
     pub(crate) fn parse(text: &str) -> Result<Self, toml::de::Error> {
         toml::from_str(text)
+    }
+
+    pub(crate) fn sync_timeout(&self) -> Duration {
+        self.sync_timeout_secs
+            .map(Duration::from_secs)
+            .unwrap_or(super::steal::DEFAULT_SYNC_TIMEOUT)
     }
 
     pub(crate) fn sleep_sync_enabled(&self) -> bool {
@@ -452,9 +462,16 @@ mod tests {
             created_at_ms: 7,
             generation: 7,
             transcript_files: Vec::new(),
+            files_synced_by_agent: false,
         };
-        let info =
-            super::super::checkpoint::create_checkpoint(&source, "claude-1", bundle, &[]).unwrap();
+        let info = super::super::checkpoint::create_checkpoint(
+            &source,
+            "claude-1",
+            bundle,
+            &[],
+            super::super::checkpoint::SnapshotFiles::Worktree,
+        )
+        .unwrap();
         let repo = super::super::checkpoint::repo_info(&source).unwrap();
         let remote_str = remote.to_string_lossy().into_owned();
         let url = push(&remote_str, &repo, std::slice::from_ref(&info.ref_name)).unwrap();

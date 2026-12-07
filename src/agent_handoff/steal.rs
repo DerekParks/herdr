@@ -5,19 +5,30 @@
 //! prepare (source) → import (destination) → release (source) → launch
 //! (destination). Nothing is released until the destination holds the files,
 //! and nothing is launched unless the source confirmed the release.
+//!
+//! When the source checkout has a `sync.md` with `Before handoff` steps, the
+//! source agent runs them first (see `agent_sync`); a failure or timeout
+//! stops the steal before anything is checkpointed.
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::api::client::{ApiClient, ConnectionTarget};
 use crate::api::schema::{
     AgentHandoffImportParams, AgentHandoffLaunchParams, AgentHandoffPrepareParams,
-    AgentHandoffReleaseParams, AgentHandoffTicket, AgentSessionInfo, Method, Request,
+    AgentHandoffReleaseParams, AgentHandoffSyncBeginParams, AgentHandoffSyncStatusParams,
+    AgentHandoffTicket, AgentPromptParams, AgentSessionInfo, Method, Request,
 };
 
 /// Checkpoint and import run git (and possibly an SSH fetch); allow time.
 const SLOW_STEP_TIMEOUT: Duration = Duration::from_secs(180);
 const FAST_STEP_TIMEOUT: Duration = Duration::from_secs(30);
+/// After reporting, the agent still finishes its turn before going idle.
+const SETTLE_TIMEOUT: Duration = Duration::from_secs(120);
+const POLL_INTERVAL: Duration = Duration::from_secs(1);
+/// Default wait for an agent's `Before handoff` steps (handoff.toml
+/// `sync_timeout_secs` overrides it).
+pub(crate) const DEFAULT_SYNC_TIMEOUT: Duration = Duration::from_secs(600);
 
 pub(crate) enum StealSource {
     /// A saved machine profile id or label (`herdr machine list`).
@@ -31,6 +42,8 @@ pub(crate) struct StealOptions {
     pub allow_dirty: bool,
     pub overwrite_transcript: bool,
     pub focus: bool,
+    /// How long the source agent gets for its `Before handoff` steps.
+    pub sync_timeout: Duration,
 }
 
 #[derive(Debug, Clone)]
@@ -187,16 +200,32 @@ pub(crate) fn steal(
 ) -> Result<StealOutcome, StealError> {
     let source = connect(source)?;
 
+    let synced_pane = agent_sync(&source, agent, options, progress)?;
     progress(&format!("checkpointing {agent} on {}", source.label));
-    let prepared = call(
-        &source.client,
-        "checkpoint",
-        Method::AgentHandoffPrepare(AgentHandoffPrepareParams {
-            target: agent.to_string(),
-            force: options.force,
-        }),
-        SLOW_STEP_TIMEOUT,
-    )?;
+    let target = synced_pane.clone().unwrap_or_else(|| agent.to_string());
+    let settle_deadline = Instant::now() + SETTLE_TIMEOUT;
+    let prepared = loop {
+        let result = call(
+            &source.client,
+            "checkpoint",
+            Method::AgentHandoffPrepare(AgentHandoffPrepareParams {
+                target: target.clone(),
+                force: options.force,
+            }),
+            SLOW_STEP_TIMEOUT,
+        );
+        match result {
+            // The agent reported from inside its turn; let the turn end.
+            Err(err)
+                if err.code == "agent_busy"
+                    && synced_pane.is_some()
+                    && Instant::now() < settle_deadline =>
+            {
+                std::thread::sleep(POLL_INTERVAL);
+            }
+            other => break other?,
+        }
+    };
     let ticket: AgentHandoffTicket = decode(prepared["ticket"].clone(), "checkpoint")?;
     let files = ticket.bundle.transcript_files.len();
     progress(&format!(
@@ -234,7 +263,99 @@ pub(crate) fn steal(
     )?;
 
     progress("resuming here");
-    launch(destination, session, cwd, options)
+    let from = ticket.bundle.machine.clone().unwrap_or(source.label);
+    launch(destination, session, cwd, options, from)
+}
+
+/// Run the source checkout's `sync.md` `Before handoff` steps through the
+/// agent. Returns the agent's pane id when it synced, `None` when there was
+/// nothing to run.
+fn agent_sync(
+    source: &Connected,
+    agent: &str,
+    options: &StealOptions,
+    progress: &mut dyn FnMut(&str),
+) -> Result<Option<String>, StealError> {
+    // Errors here (no such agent, busy) read as the checkpoint step's.
+    let begun = call(
+        &source.client,
+        "checkpoint",
+        Method::AgentHandoffSyncBegin(AgentHandoffSyncBeginParams {
+            target: agent.to_string(),
+            to: super::machine_name(),
+            force: options.force,
+        }),
+        FAST_STEP_TIMEOUT,
+    )?;
+    let Some(prompt) = begun["prompt"].as_str() else {
+        if let Some(file) = begun["sync_file"].as_str() {
+            progress(&format!(
+                "{file} has no \"Before handoff\" steps; moving the transcript only"
+            ));
+        }
+        return Ok(None);
+    };
+    let pane_id = begun["pane_id"].as_str().unwrap_or(agent).to_string();
+    progress(&format!(
+        "asking {agent} on {} to run its \"Before handoff\" steps ({})",
+        source.label,
+        begun["sync_file"].as_str().unwrap_or("sync.md")
+    ));
+    call(
+        &source.client,
+        "sync",
+        Method::AgentPrompt(AgentPromptParams {
+            target: pane_id.clone(),
+            text: prompt.to_string(),
+            wait: None,
+        }),
+        FAST_STEP_TIMEOUT,
+    )?;
+    let status = |cancel: bool| {
+        call(
+            &source.client,
+            "sync",
+            Method::AgentHandoffSyncStatus(AgentHandoffSyncStatusParams {
+                pane_id: pane_id.clone(),
+                cancel,
+            }),
+            FAST_STEP_TIMEOUT,
+        )
+    };
+    let deadline = Instant::now() + options.sync_timeout;
+    loop {
+        std::thread::sleep(POLL_INTERVAL);
+        let current = status(false)?;
+        match current["state"].as_str() {
+            Some("done") => {
+                progress("the agent finished syncing");
+                return Ok(Some(pane_id));
+            }
+            Some("failed") => {
+                return Err(StealError {
+                    step: "sync",
+                    code: "sync_failed".into(),
+                    message: current["message"]
+                        .as_str()
+                        .unwrap_or("the agent reported a failure")
+                        .to_string(),
+                })
+            }
+            _ if Instant::now() >= deadline => {
+                // Refuse a late report, so it cannot be mistaken for the next steal's.
+                let _ = status(true);
+                return Err(StealError {
+                    step: "sync",
+                    code: "sync_timeout".into(),
+                    message: format!(
+                        "the agent did not run `herdr agent sync-done` within {}s",
+                        options.sync_timeout.as_secs()
+                    ),
+                });
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Resume a checkpoint found in the mirror (its machine may be asleep, so
@@ -272,7 +393,12 @@ pub(crate) fn pickup(
         .unwrap_or_default()
         .to_string();
     progress("resuming here");
-    let outcome = launch(destination, session, cwd, options)?;
+    let from = checkpoint
+        .bundle
+        .machine
+        .clone()
+        .unwrap_or_else(|| "another machine".into());
+    let outcome = launch(destination, session, cwd, options, from)?;
     // The source may still be running this session when it wakes; the claim
     // lets it notice and ask its user what to do.
     let claim = super::mirror::Claim {
@@ -300,6 +426,7 @@ fn launch(
     session: AgentSessionInfo,
     cwd: String,
     options: &StealOptions,
+    from_machine: String,
 ) -> Result<StealOutcome, StealError> {
     let agent = session.agent.clone();
     let launched = call(
@@ -310,6 +437,7 @@ fn launch(
             cwd: cwd.clone(),
             workspace_id: None,
             focus: options.focus,
+            from_machine: Some(from_machine),
         }),
         FAST_STEP_TIMEOUT,
     )?;

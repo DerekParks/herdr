@@ -1246,6 +1246,10 @@
               "description": "Agent cwd relative to the repository root (\"\" for the root itself).",
               "type": "string"
             },
+            "files_synced_by_agent": {
+              "description": "The repository has a `sync.md`: its files move by other means, so the\nsnapshot holds only HEAD and is not applied on import.",
+              "type": "boolean"
+            },
             "generation": {
               "default": 0,
               "description": "Monotonic per session; ownership claims compare against it.",
@@ -1354,6 +1358,13 @@
               "default": true,
               "type": "boolean"
             },
+            "from_machine": {
+              "description": "Machine the session came from; set for handoffs, so the resumed agent\ngets this machine's `sync.md` `After resume` steps.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "session": {
               "$ref": "#/schemas/request/$defs/AgentSessionInfo"
             },
@@ -1456,6 +1467,64 @@
           "required": [
             "key",
             "action"
+          ],
+          "type": "object"
+        },
+        "AgentHandoffSyncBeginParams": {
+          "properties": {
+            "force": {
+              "default": false,
+              "description": "Begin even if the agent is mid-turn.",
+              "type": "boolean"
+            },
+            "target": {
+              "description": "Agent pane id or agent name.",
+              "type": "string"
+            },
+            "to": {
+              "description": "Display name of the receiving machine, for the agent's prompt.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "target"
+          ],
+          "type": "object"
+        },
+        "AgentHandoffSyncDoneParams": {
+          "properties": {
+            "failed": {
+              "description": "Why the `Before handoff` steps could not be completed.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "pane_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "pane_id"
+          ],
+          "type": "object"
+        },
+        "AgentHandoffSyncStatusParams": {
+          "properties": {
+            "cancel": {
+              "default": false,
+              "description": "Stop waiting: forget the request so a late answer is refused.",
+              "type": "boolean"
+            },
+            "pane_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "pane_id"
           ],
           "type": "object"
         },
@@ -6827,6 +6896,54 @@
             "params"
           ],
           "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.handoff.sync_begin",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/AgentHandoffSyncBeginParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.handoff.sync_done",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/AgentHandoffSyncDoneParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.handoff.sync_status",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/AgentHandoffSyncStatusParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
         }
       ],
       "properties": {
@@ -7073,6 +7190,10 @@
               "description": "Agent cwd relative to the repository root (\"\" for the root itself).",
               "type": "string"
             },
+            "files_synced_by_agent": {
+              "description": "The repository has a `sync.md`: its files move by other means, so the\nsnapshot holds only HEAD and is not applied on import.",
+              "type": "boolean"
+            },
             "generation": {
               "default": 0,
               "description": "Monotonic per session; ownership claims compare against it.",
@@ -7212,6 +7333,14 @@
             "repo_root"
           ],
           "type": "object"
+        },
+        "AgentHandoffSyncState": {
+          "enum": [
+            "pending",
+            "done",
+            "failed"
+          ],
+          "type": "string"
         },
         "AgentHandoffTicket": {
           "description": "Everything a target machine needs to fetch and resume a checkpoint.",
@@ -11374,6 +11503,58 @@
               "required": [
                 "type",
                 "conflicts"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "pane_id": {
+                  "type": "string"
+                },
+                "prompt": {
+                  "description": "Text to prompt the agent with; absent when there are no\n`Before handoff` steps to run.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "sync_file": {
+                  "description": "The `sync.md` governing the agent's checkout, if any.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "type": {
+                  "const": "agent_handoff_sync_begun",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "pane_id"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "message": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "state": {
+                  "$ref": "#/schemas/success_response/$defs/AgentHandoffSyncState"
+                },
+                "type": {
+                  "const": "agent_handoff_sync_status",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "state"
               ],
               "type": "object"
             },

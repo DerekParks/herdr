@@ -160,6 +160,9 @@ operations::define_operations! {
     AgentHandoffResolve(AgentHandoffResolveParams) => "agent.handoff.resolve", true, true;
     AgentHandoffMirrorList(EmptyParams) => "agent.handoff.mirror_list", false, true;
     AgentHandoffPickup(AgentHandoffPickupParams) => "agent.handoff.pickup", true, true;
+    AgentHandoffSyncBegin(AgentHandoffSyncBeginParams) => "agent.handoff.sync_begin", false, false;
+    AgentHandoffSyncDone(AgentHandoffSyncDoneParams) => "agent.handoff.sync_done", false, false;
+    AgentHandoffSyncStatus(AgentHandoffSyncStatusParams) => "agent.handoff.sync_status", false, false;
 }
 
 #[cfg(test)]

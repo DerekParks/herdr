@@ -57,7 +57,12 @@ impl App {
             agent_name: entry.agent_name.clone(),
             title: entry.title.clone(),
         };
-        match self.launch_resumed_session(labels, params.workspace_id.as_deref(), params.focus) {
+        match self.launch_resumed_session(
+            labels,
+            params.workspace_id.as_deref(),
+            params.focus,
+            None,
+        ) {
             Ok(launched) => encode_success(
                 id,
                 ResponseResult::AgentHistoryRehydrated {
@@ -78,6 +83,7 @@ impl App {
         observation: crate::agent_handoff::history::LiveObservation,
         workspace_id: Option<&str>,
         focus: bool,
+        handed_off_from: Option<&str>,
     ) -> Result<LaunchedSession, (&'static str, String)> {
         let session = observation.session.clone();
         let plan = crate::agent_handoff::resume_plan(&session).ok_or_else(|| {
@@ -89,11 +95,15 @@ impl App {
                 ),
             )
         })?;
-        let command = crate::app::agent_resume::shell_command_from_argv(&plan.argv).ok_or((
+        let cwd = observation.cwd.clone();
+        let argv = match handed_off_from {
+            Some(from) => after_resume_argv(&session.agent, plan.argv, &cwd, from),
+            None => plan.argv,
+        };
+        let command = crate::app::agent_resume::shell_command_from_argv(&argv).ok_or((
             "agent_session_not_resumable",
             "empty resume command".to_string(),
         ))?;
-        let cwd = observation.cwd.clone();
         if !cwd.is_dir() {
             return Err((
                 "cwd_unavailable",
@@ -243,6 +253,32 @@ fn history_entry_not_found(id: String, entry_id: &str) -> String {
     )
 }
 
+/// The resume argv, carrying this machine's `sync.md` `After resume` steps
+/// as the agent's first message when there are any.
+fn after_resume_argv(
+    agent: &str,
+    argv: Vec<String>,
+    cwd: &std::path::Path,
+    from: &str,
+) -> Vec<String> {
+    use crate::agent_handoff::agent_sync;
+    let Some(file) = agent_sync::for_cwd(cwd).filter(|file| file.after_resume.is_some()) else {
+        return argv;
+    };
+    let prompt = agent_sync::after_resume_prompt(&file.path, Some(from));
+    match agent_sync::resume_argv_with_prompt(agent, argv.clone(), &prompt) {
+        Some(argv) => argv,
+        None => {
+            tracing::warn!(
+                agent,
+                sync_file = %file.path.display(),
+                "this agent's resume command cannot carry the After resume steps; skipping them"
+            );
+            argv
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::api::schema::{
@@ -309,6 +345,83 @@ mod tests {
             method,
         }))
         .unwrap()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn before_handoff_sync_waits_for_the_agent_to_report() {
+        use crate::api::schema::{
+            AgentHandoffSyncBeginParams, AgentHandoffSyncDoneParams, AgentHandoffSyncStatusParams,
+        };
+        let repo = std::env::temp_dir().join(format!(
+            "herdr-sync-begin-{}-{}",
+            std::process::id(),
+            crate::agent_handoff::now_ms()
+        ));
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(repo.join(".herdr")).unwrap();
+        std::fs::write(
+            repo.join(".herdr/sync.md"),
+            "## Before handoff\ncommit and push\n",
+        )
+        .unwrap();
+        let (mut app, pane_id) = app_with_claude_session(&repo);
+        let pane = app.public_pane_id(0, pane_id).unwrap();
+        let status = |app: &mut App, cancel: bool| {
+            request(
+                app,
+                Method::AgentHandoffSyncStatus(AgentHandoffSyncStatusParams {
+                    pane_id: pane.clone(),
+                    cancel,
+                }),
+            )
+        };
+        let done = |app: &mut App, failed: Option<&str>| {
+            request(
+                app,
+                Method::AgentHandoffSyncDone(AgentHandoffSyncDoneParams {
+                    pane_id: pane.clone(),
+                    failed: failed.map(str::to_owned),
+                }),
+            )
+        };
+
+        assert_eq!(
+            done(&mut app, None)["error"]["code"],
+            "no_handoff_waiting",
+            "a report without a waiting steal is refused"
+        );
+
+        let begun = request(
+            &mut app,
+            Method::AgentHandoffSyncBegin(AgentHandoffSyncBeginParams {
+                target: pane.clone(),
+                to: Some("laptop".into()),
+                force: false,
+            }),
+        );
+        let result = &begun["result"];
+        assert_eq!(result["pane_id"], pane.as_str(), "{begun}");
+        let prompt = result["prompt"]
+            .as_str()
+            .expect("prompt for Before handoff");
+        assert!(prompt.contains("laptop") && prompt.contains("herdr agent sync-done"));
+        assert!(prompt.contains(&repo.join(".herdr/sync.md").display().to_string()));
+        assert_eq!(status(&mut app, false)["result"]["state"], "pending");
+
+        assert_eq!(done(&mut app, Some("  "))["result"]["type"], "ok");
+        let failed = status(&mut app, false);
+        assert_eq!(failed["result"]["state"], "failed");
+        assert_eq!(failed["result"]["message"], "the agent reported a failure");
+
+        assert_eq!(done(&mut app, None)["result"]["type"], "ok");
+        assert_eq!(status(&mut app, true)["result"]["state"], "done");
+        assert_eq!(
+            status(&mut app, false)["error"]["code"],
+            "no_handoff_waiting",
+            "cancel forgets the wait"
+        );
+        let _ = std::fs::remove_dir_all(repo);
     }
 
     #[cfg(unix)]

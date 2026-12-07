@@ -86,6 +86,7 @@ pub(crate) fn start_steal(profile_id: String, machine: String, pane_id: String) 
                 allow_dirty: false,
                 overwrite_transcript: false,
                 focus: true,
+                sync_timeout: crate::agent_handoff::mirror::HandoffConfig::load().sync_timeout(),
             };
             let result = crate::agent_handoff::steal::steal(
                 &crate::agent_handoff::steal::StealSource::Machine(profile_id),

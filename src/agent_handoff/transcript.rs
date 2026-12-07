@@ -254,7 +254,7 @@ fn write_file(dest: &Path, bytes: &[u8]) -> Result<(), PlaceError> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::checkpoint::{create_checkpoint, read_bundle};
+    use super::super::checkpoint::{create_checkpoint, read_bundle, SnapshotFiles};
     use super::*;
 
     fn temp_dir(name: &str) -> PathBuf {
@@ -299,6 +299,7 @@ mod tests {
             created_at_ms: 0,
             generation: 0,
             transcript_files: Vec::new(),
+            files_synced_by_agent: false,
         }
     }
 
@@ -338,8 +339,14 @@ mod tests {
         // A drifted shell cwd still finds the transcript by scanning.
         assert_eq!(locate(&claude, Path::new("/elsewhere"), &dirs).len(), 2);
 
-        let info =
-            create_checkpoint(&repo_dir, "claude-t", bundle(claude.clone()), &files).unwrap();
+        let info = create_checkpoint(
+            &repo_dir,
+            "claude-t",
+            bundle(claude.clone()),
+            &files,
+            SnapshotFiles::Worktree,
+        )
+        .unwrap();
         let git = Git::new(&repo_dir);
         let stored = read_bundle(&git, &info.ref_name).unwrap();
         let target_dirs = TranscriptDirs {
@@ -432,7 +439,14 @@ mod tests {
         };
         let files = locate(&pi, Path::new("/x"), &dirs);
         assert_eq!(files.len(), 1);
-        let info = create_checkpoint(&repo_dir, "pi-t", bundle(pi.clone()), &files).unwrap();
+        let info = create_checkpoint(
+            &repo_dir,
+            "pi-t",
+            bundle(pi.clone()),
+            &files,
+            SnapshotFiles::Worktree,
+        )
+        .unwrap();
         let git = Git::new(&repo_dir);
         let stored = read_bundle(&git, &info.ref_name).unwrap();
         let target_dirs = TranscriptDirs {

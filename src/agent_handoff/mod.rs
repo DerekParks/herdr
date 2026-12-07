@@ -3,6 +3,7 @@
 //! Fork feature. Kept in its own module so upstream files only carry small
 //! hook calls into it.
 
+pub(crate) mod agent_sync;
 pub(crate) mod checkpoint;
 pub(crate) mod conflict;
 pub(crate) mod git;

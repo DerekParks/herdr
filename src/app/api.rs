@@ -1189,6 +1189,15 @@ impl App {
             Method::AgentHandoffLaunch(params) => {
                 return self.handle_agent_handoff_launch(request.id, params);
             }
+            Method::AgentHandoffSyncBegin(params) => {
+                return self.handle_agent_handoff_sync_begin(request.id, params);
+            }
+            Method::AgentHandoffSyncDone(params) => {
+                return self.handle_agent_handoff_sync_done(request.id, params);
+            }
+            Method::AgentHandoffSyncStatus(params) => {
+                return self.handle_agent_handoff_sync_status(request.id, params);
+            }
             Method::AgentPrompt(_) => {
                 return responses::encode_error(
                     request.id,

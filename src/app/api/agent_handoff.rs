@@ -65,24 +65,7 @@ impl App {
         let reply = |response: String| {
             let _ = respond_to.send(response);
         };
-        // A pane id is enough: what matters is a resumable session identity,
-        // not whether an agent process is currently detected. Names resolve
-        // through the usual agent lookup.
-        let by_pane =
-            self.parse_current_public_pane_id(&params.target)
-                .and_then(|(ws_idx, pane_id)| {
-                    let terminal_id = self.state.workspaces[ws_idx]
-                        .terminal_id(pane_id)?
-                        .as_str()
-                        .to_string();
-                    Some((ws_idx, pane_id, terminal_id))
-                });
-        let resolved = by_pane.or_else(|| {
-            self.resolve_agent_target(&params.target)
-                .ok()
-                .map(|t| (t.ws_idx, t.pane_id, t.terminal_id))
-        });
-        let Some((ws_idx, pane, terminal_id)) = resolved else {
+        let Some((ws_idx, pane, terminal_id)) = self.resolve_handoff_target(&params.target) else {
             return reply(encode_error(
                 id,
                 "agent_not_found",
@@ -118,7 +101,8 @@ impl App {
             files,
         } = handoff_job(session, terminal.cwd.clone());
         spawn_named("herdr-handoff-prepare", move || {
-            let response = match create_checkpoint(&cwd, &key, bundle, &files) {
+            let snapshot = checkpoint::SnapshotFiles::for_cwd(&cwd);
+            let response = match create_checkpoint(&cwd, &key, bundle, &files, snapshot) {
                 Ok(info) => match read_bundle(&Git::new(&info.repo_root), &info.meta_commit) {
                     Ok(bundle) => encode_success(
                         id,
@@ -138,6 +122,160 @@ impl App {
             };
             let _ = respond_to.send(response);
         });
+    }
+
+    /// A pane id is enough: what matters is a resumable session identity,
+    /// not whether an agent process is currently detected. Names resolve
+    /// through the usual agent lookup.
+    fn resolve_handoff_target(
+        &self,
+        target: &str,
+    ) -> Option<(usize, crate::layout::PaneId, String)> {
+        let by_pane = self
+            .parse_current_public_pane_id(target)
+            .and_then(|(ws_idx, pane_id)| {
+                let terminal_id = self.state.workspaces[ws_idx]
+                    .terminal_id(pane_id)?
+                    .as_str()
+                    .to_string();
+                Some((ws_idx, pane_id, terminal_id))
+            });
+        by_pane.or_else(|| {
+            self.resolve_agent_target(target)
+                .ok()
+                .map(|t| (t.ws_idx, t.pane_id, t.terminal_id))
+        })
+    }
+
+    /// Start a steal's agent-managed sync: find the agent's `sync.md` and,
+    /// when it has `Before handoff` steps, wait for the agent to report.
+    /// The client prompts the agent with the returned text.
+    pub(super) fn handle_agent_handoff_sync_begin(
+        &mut self,
+        id: String,
+        params: crate::api::schema::AgentHandoffSyncBeginParams,
+    ) -> String {
+        let Some((ws_idx, pane, terminal_id)) = self.resolve_handoff_target(&params.target) else {
+            return encode_error(
+                id,
+                "agent_not_found",
+                format!("no agent matches {}", params.target),
+            );
+        };
+        let Some((terminal_id, terminal)) =
+            self.state.terminals.get_key_value(terminal_id.as_str())
+        else {
+            return encode_error(id, "agent_not_found", "agent terminal disappeared");
+        };
+        let terminal_id = terminal_id.clone();
+        let sync_file = crate::agent_handoff::agent_sync::for_cwd(&terminal.cwd);
+        let prompt = sync_file.as_ref().and_then(|file| {
+            file.before_handoff.as_ref().map(|_| {
+                crate::agent_handoff::agent_sync::before_handoff_prompt(
+                    &file.path,
+                    params.to.as_deref(),
+                )
+            })
+        });
+        if prompt.is_some() && !params.force && terminal.state == crate::detect::AgentState::Working
+        {
+            return encode_error(
+                id,
+                "agent_busy",
+                "the agent is mid-turn; wait for it to go idle or pass force",
+            );
+        }
+        let sync_waits = &mut self.state.agent_session_history.sync_waits;
+        if prompt.is_some() {
+            sync_waits.begin(terminal_id);
+        } else {
+            sync_waits.end(&terminal_id);
+        }
+        encode_success(
+            id,
+            ResponseResult::AgentHandoffSyncBegun {
+                pane_id: self.public_pane_id(ws_idx, pane).unwrap_or_default(),
+                sync_file: sync_file.map(|file| file.path.to_string_lossy().into_owned()),
+                prompt,
+            },
+        )
+    }
+
+    fn sync_wait_terminal(&self, pane_id: &str) -> Option<crate::terminal::TerminalId> {
+        let (ws_idx, pane) = self.parse_pane_id(pane_id)?;
+        self.state.workspaces[ws_idx].terminal_id(pane).cloned()
+    }
+
+    pub(super) fn handle_agent_handoff_sync_done(
+        &mut self,
+        id: String,
+        params: crate::api::schema::AgentHandoffSyncDoneParams,
+    ) -> String {
+        let Some(terminal_id) = self.sync_wait_terminal(&params.pane_id) else {
+            return encode_error(
+                id,
+                "pane_not_found",
+                format!("pane {} not found", params.pane_id),
+            );
+        };
+        let failed = params.failed.map(|reason| {
+            let reason = reason.trim();
+            if reason.is_empty() {
+                "the agent reported a failure".to_string()
+            } else {
+                reason.to_string()
+            }
+        });
+        if self
+            .state
+            .agent_session_history
+            .sync_waits
+            .report(&terminal_id, failed)
+        {
+            encode_success(id, ResponseResult::Ok {})
+        } else {
+            encode_error(
+                id,
+                "no_handoff_waiting",
+                "no handoff is waiting for this pane to sync",
+            )
+        }
+    }
+
+    pub(super) fn handle_agent_handoff_sync_status(
+        &mut self,
+        id: String,
+        params: crate::api::schema::AgentHandoffSyncStatusParams,
+    ) -> String {
+        use crate::agent_handoff::agent_sync::SyncState;
+        use crate::api::schema::AgentHandoffSyncState;
+        let Some(terminal_id) = self.sync_wait_terminal(&params.pane_id) else {
+            return encode_error(
+                id,
+                "pane_not_found",
+                format!("pane {} not found", params.pane_id),
+            );
+        };
+        let sync_waits = &mut self.state.agent_session_history.sync_waits;
+        let Some(state) = sync_waits.state(&terminal_id).cloned() else {
+            return encode_error(
+                id,
+                "no_handoff_waiting",
+                "no handoff is waiting for this pane to sync",
+            );
+        };
+        if params.cancel {
+            sync_waits.end(&terminal_id);
+        }
+        let (state, message) = match state {
+            SyncState::Pending => (AgentHandoffSyncState::Pending, None),
+            SyncState::Done => (AgentHandoffSyncState::Done, None),
+            SyncState::Failed(reason) => (AgentHandoffSyncState::Failed, Some(reason)),
+        };
+        encode_success(
+            id,
+            ResponseResult::AgentHandoffSyncStatus { state, message },
+        )
     }
 
     pub(super) fn handle_agent_handoff_release(
@@ -213,8 +351,12 @@ impl App {
             agent_name: None,
             title: None,
         };
-        match self.launch_resumed_session(observation, params.workspace_id.as_deref(), params.focus)
-        {
+        match self.launch_resumed_session(
+            observation,
+            params.workspace_id.as_deref(),
+            params.focus,
+            params.from_machine.as_deref(),
+        ) {
             Ok(launched) => encode_success(
                 id,
                 ResponseResult::AgentHandoffLaunched {
@@ -259,6 +401,7 @@ pub(crate) fn handoff_job(
         created_at_ms: now,
         generation: now,
         transcript_files: Vec::new(),
+        files_synced_by_agent: false,
     };
     HandoffJob {
         cwd,
@@ -320,7 +463,10 @@ pub(crate) fn run_sync(
                 .push("ran out of time before checkpointing every session".into());
             break;
         }
-        match create_checkpoint(&job.cwd, &job.key, job.bundle, &job.files) {
+        // Repositories whose files sync by other means still get their
+        // transcript checkpointed; there is no time to prompt the agent.
+        let snapshot = checkpoint::SnapshotFiles::for_cwd(&job.cwd);
+        match create_checkpoint(&job.cwd, &job.key, job.bundle, &job.files, snapshot) {
             Ok(info) => {
                 report.checkpoints += 1;
                 by_repo
@@ -434,8 +580,21 @@ fn import_checkpoint(
         ));
     }
     let bundle = read_bundle(&git, &fetched).map_err(|err| (err.code(), err.to_string()))?;
-    let applied = apply_checkpoint(&repo_root, &fetched, params.allow_dirty)
-        .map_err(|err| (err.code(), err.to_string()))?;
+    let applied = if bundle.files_synced_by_agent {
+        // The files move by other means (`sync.md`); leave the checkout as
+        // it is and let the resumed agent's `After resume` steps catch up.
+        let cwd = Some(repo_root.join(&bundle.cwd_rel))
+            .filter(|cwd| !bundle.cwd_rel.is_empty() && cwd.is_dir())
+            .unwrap_or_else(|| repo_root.clone());
+        checkpoint::AppliedCheckpoint {
+            branch: bundle.branch.clone(),
+            head: bundle.head.clone(),
+            cwd,
+        }
+    } else {
+        apply_checkpoint(&repo_root, &fetched, params.allow_dirty)
+            .map_err(|err| (err.code(), err.to_string()))?
+    };
     let dirs = TranscriptDirs::from_env().ok_or(("io_failed", "no home directory".to_string()))?;
     let session = transcript::place(
         &git,
@@ -850,7 +1009,11 @@ impl App {
             agent_name: None,
             title: None,
         };
-        let launched = match self.launch_resumed_session(observation, None, focus) {
+        let from = import
+            .from_machine
+            .clone()
+            .unwrap_or_else(|| "another machine".into());
+        let launched = match self.launch_resumed_session(observation, None, focus, Some(&from)) {
             Ok(launched) => launched,
             Err((code, message)) => return encode_error(id, code, message),
         };

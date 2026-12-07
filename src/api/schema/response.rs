@@ -310,6 +310,21 @@ pub enum ResponseResult {
     AgentHandoffConflicts {
         conflicts: Vec<super::agent_history::AgentHandoffConflict>,
     },
+    AgentHandoffSyncBegun {
+        pane_id: String,
+        /// The `sync.md` governing the agent's checkout, if any.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sync_file: Option<String>,
+        /// Text to prompt the agent with; absent when there are no
+        /// `Before handoff` steps to run.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompt: Option<String>,
+    },
+    AgentHandoffSyncStatus {
+        state: super::agent_history::AgentHandoffSyncState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
     AgentHandoffSynced {
         checkpoints: usize,
         /// Mirror URLs pushed to.

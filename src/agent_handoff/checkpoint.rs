@@ -143,30 +143,16 @@ pub(crate) fn create_checkpoint(
     session_key: &str,
     mut bundle: HandoffBundle,
     transcript: &[TranscriptFile],
+    files: SnapshotFiles,
 ) -> CheckpointResult<CheckpointInfo> {
     let repo = repo_info(cwd)?;
     let git = Git::new(&repo.root);
-
-    // Build the snapshot tree in a private index seeded from the real one, so
-    // unchanged files keep their stat cache and nothing the user staged moves.
-    let index_path = repo.git_dir.join(format!(
-        "herdr-handoff-{}-{}.index",
-        sanitize(session_key),
-        std::process::id()
-    ));
-    let real_index = repo.git_dir.join("index");
-    let snapshot_tree = {
-        let _cleanup = RemoveOnDrop(index_path.clone());
-        let indexed = Git::new(&repo.root).with_env("GIT_INDEX_FILE", index_path.to_string_lossy());
-        if real_index.exists() {
-            std::fs::copy(&real_index, &index_path)?;
-        } else {
-            indexed.run(&["read-tree", &repo.head])?;
-        }
-        indexed.run(&["add", "--all", "--", "."])?;
-        indexed.run(&["write-tree"])?
+    let snapshot_tree = match files {
+        SnapshotFiles::Worktree => worktree_tree(&repo, session_key)?,
+        SnapshotFiles::HeadOnly => git.run(&["rev-parse", &format!("{}^{{tree}}", repo.head)])?,
     };
 
+    bundle.files_synced_by_agent = files == SnapshotFiles::HeadOnly;
     bundle.version = BUNDLE_VERSION;
     bundle.cwd_rel = relative_path(&repo.root, cwd);
     bundle.source_repo_root = repo.root.to_string_lossy().into_owned();
@@ -201,7 +187,9 @@ pub(crate) fn create_checkpoint(
             .is_some_and(|base| base == repo.head);
         let existing_transcript =
             git.probe(&["rev-parse", &format!("{existing}:{TRANSCRIPT_DIR}")]);
-        if same_snapshot && same_base && existing_transcript == transcript_tree {
+        let same_mode = read_bundle(&git, &existing)
+            .is_ok_and(|old| old.files_synced_by_agent == bundle.files_synced_by_agent);
+        if same_snapshot && same_base && same_mode && existing_transcript == transcript_tree {
             return Ok(CheckpointInfo {
                 ref_name,
                 snapshot_commit: git.run(&["rev-parse", &format!("{existing}^1")])?,
@@ -245,6 +233,45 @@ pub(crate) fn create_checkpoint(
         repo_root: repo.root,
         changed: true,
     })
+}
+
+/// What a checkpoint's snapshot commit holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SnapshotFiles {
+    /// The full worktree: tracked changes and untracked, non-ignored files.
+    Worktree,
+    /// HEAD's tree only; something else (see `agent_sync`) moves the files.
+    HeadOnly,
+}
+
+impl SnapshotFiles {
+    pub(crate) fn for_cwd(cwd: &Path) -> Self {
+        if super::agent_sync::manages_files(cwd) {
+            Self::HeadOnly
+        } else {
+            Self::Worktree
+        }
+    }
+}
+
+/// Build the worktree's tree in a private index seeded from the real one, so
+/// unchanged files keep their stat cache and nothing the user staged moves.
+fn worktree_tree(repo: &RepoInfo, session_key: &str) -> CheckpointResult<String> {
+    let index_path = repo.git_dir.join(format!(
+        "herdr-handoff-{}-{}.index",
+        sanitize(session_key),
+        std::process::id()
+    ));
+    let real_index = repo.git_dir.join("index");
+    let _cleanup = RemoveOnDrop(index_path.clone());
+    let indexed = Git::new(&repo.root).with_env("GIT_INDEX_FILE", index_path.to_string_lossy());
+    if real_index.exists() {
+        std::fs::copy(&real_index, &index_path)?;
+    } else {
+        indexed.run(&["read-tree", &repo.head])?;
+    }
+    indexed.run(&["add", "--all", "--", "."])?;
+    Ok(indexed.run(&["write-tree"])?)
 }
 
 /// Write a nested tree from `path -> blob id` entries; returns the tree id.
@@ -534,6 +561,7 @@ mod tests {
             created_at_ms: 1,
             generation: 1,
             transcript_files: Vec::new(),
+            files_synced_by_agent: false,
         }
     }
 
@@ -571,6 +599,7 @@ mod tests {
                     source: transcript_dir.join("aux/subagents/x.jsonl"),
                 },
             ],
+            SnapshotFiles::Worktree,
         )
         .unwrap();
         assert!(info.changed);
@@ -631,15 +660,54 @@ mod tests {
     fn unchanged_checkpoint_is_reused() {
         let source = repo("reuse");
         dirty_source(&source);
-        let first = create_checkpoint(&source, "pi-1", bundle(), &[]).unwrap();
+        let first =
+            create_checkpoint(&source, "pi-1", bundle(), &[], SnapshotFiles::Worktree).unwrap();
         let mut later = bundle();
         later.created_at_ms = 99;
-        let second = create_checkpoint(&source, "pi-1", later, &[]).unwrap();
+        let second =
+            create_checkpoint(&source, "pi-1", later, &[], SnapshotFiles::Worktree).unwrap();
         assert!(!second.changed);
         assert_eq!(first.meta_commit, second.meta_commit);
         std::fs::write(source.join("new.txt"), "changed\n").unwrap();
-        let third = create_checkpoint(&source, "pi-1", bundle(), &[]).unwrap();
+        let third =
+            create_checkpoint(&source, "pi-1", bundle(), &[], SnapshotFiles::Worktree).unwrap();
         assert!(third.changed);
+    }
+
+    #[test]
+    fn head_only_checkpoint_leaves_files_out_and_marks_the_bundle() {
+        let source = repo("head-only");
+        let head = git(&source, &["rev-parse", "HEAD"]);
+        let info =
+            create_checkpoint(&source, "claude-h", bundle(), &[], SnapshotFiles::HeadOnly).unwrap();
+        assert_eq!(
+            git(
+                &source,
+                &["rev-parse", &format!("{}^{{tree}}", info.snapshot_commit)]
+            ),
+            git(&source, &["rev-parse", "HEAD^{tree}"])
+        );
+        assert_eq!(
+            git(
+                &source,
+                &["rev-parse", &format!("{}^1", info.snapshot_commit)]
+            ),
+            head
+        );
+        let stored = read_bundle(&Git::new(&source), &info.meta_commit).unwrap();
+        assert!(stored.files_synced_by_agent);
+
+        let full =
+            create_checkpoint(&source, "claude-h", bundle(), &[], SnapshotFiles::Worktree).unwrap();
+        assert!(
+            full.changed,
+            "switching modes writes a new checkpoint, even when clean"
+        );
+        assert!(
+            !read_bundle(&Git::new(&source), &full.meta_commit)
+                .unwrap()
+                .files_synced_by_agent
+        );
     }
 
     #[test]
@@ -648,7 +716,8 @@ mod tests {
         let target = temp_dir("refuse-dst");
         git(&target, &["clone", "-q", source.to_str().unwrap(), "."]);
         dirty_source(&source);
-        let info = create_checkpoint(&source, "claude-9", bundle(), &[]).unwrap();
+        let info =
+            create_checkpoint(&source, "claude-9", bundle(), &[], SnapshotFiles::Worktree).unwrap();
         git(
             &target,
             &[
@@ -684,7 +753,8 @@ mod tests {
         git(&source, &["add", "later.txt"]);
         git(&source, &["commit", "-q", "-m", "later"]);
         let head = git(&source, &["rev-parse", "HEAD"]);
-        let info = create_checkpoint(&source, "claude-ff", bundle(), &[]).unwrap();
+        let info = create_checkpoint(&source, "claude-ff", bundle(), &[], SnapshotFiles::Worktree)
+            .unwrap();
         git(
             &target,
             &[
@@ -703,12 +773,12 @@ mod tests {
     fn checkpoint_reports_missing_repo_and_unborn_head() {
         let plain = temp_dir("plain");
         assert!(matches!(
-            create_checkpoint(&plain, "x", bundle(), &[]),
+            create_checkpoint(&plain, "x", bundle(), &[], SnapshotFiles::Worktree),
             Err(CheckpointError::NotARepository(_))
         ));
         git(&plain, &["init", "-q"]);
         assert!(matches!(
-            create_checkpoint(&plain, "x", bundle(), &[]),
+            create_checkpoint(&plain, "x", bundle(), &[], SnapshotFiles::Worktree),
             Err(CheckpointError::NoCommits(_))
         ));
     }

@@ -278,6 +278,7 @@ pub(crate) fn command() -> Command {
         .subcommand(crate::cli::agent_history::sync_command())
         .subcommand(crate::cli::agent_history::conflicts_command())
         .subcommand(crate::cli::agent_history::resolve_command())
+        .subcommand(crate::cli::agent_history::sync_done_command())
 }
 
 pub(crate) fn from_matches(matches: &ArgMatches) -> Result<Operation, ParseError> {
