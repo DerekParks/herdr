@@ -23,6 +23,7 @@ pub(crate) mod agent;
 mod agent_history;
 mod api;
 mod completion;
+pub(crate) mod handoff_check;
 mod integration;
 mod machine;
 pub(crate) mod notification;

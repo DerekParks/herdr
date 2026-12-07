@@ -1,0 +1,150 @@
+---
+title: Session handoff (fork)
+description: Move a running Claude or pi session, with its uncommitted work, to another machine; checkpoint sessions before a machine sleeps; resume ended sessions.
+---
+
+This page describes a feature of the `DerekParks/herdr` fork (`feat/session-handoff`). Upstream Herdr does not have it.
+
+Session handoff moves a coding agent's conversation and work between your machines:
+
+- **Steal:** take a running agent from another machine. Herdr checkpoints its worktree and transcript there, applies them to your checkout here, ends the agent there and resumes it here.
+- **Sleep sync:** before a Linux or macOS machine sleeps, Herdr checkpoints every live agent and pushes the checkpoints to a mirror you own. Another machine can then **pick up** a session while the first one sleeps. When the sleeping machine wakes, it sees the pickup and freezes its stale copy until you choose which copy to keep.
+- **Resume:** every server remembers recently ended agent sessions, so you can resume one in a new tab later.
+
+Claude Code and pi sessions are supported.
+
+## Install
+
+Build and install the fork on every machine you want to hand sessions between. Building needs Rust and Zig 0.16.0 (set `ZIG` if `zig` on `PATH` is a different version).
+
+```bash
+git clone -b feat/session-handoff https://github.com/DerekParks/herdr.git
+cd herdr
+just install-fork            # installs to ~/.local/bin/herdr
+herdr server stop            # then start herdr again to run the new server
+```
+
+The first time it replaces an upstream binary, `install-fork` keeps that binary as `herdr.upstream`. Fork builds do not offer upstream updates, and `herdr update` refuses to run, because an upstream build would remove session handoff. To update, run `git pull && just install-fork`.
+
+Then install the agent integration on each machine, so Herdr knows which session each pane is running:
+
+```bash
+herdr integration install claude
+herdr integration install pi
+```
+
+## Set up
+
+On each machine, create `handoff.toml` next to Herdr's `config.toml` (`~/.config/herdr/handoff.toml` on Linux and macOS):
+
+```toml
+machine = "desktop"                       # this machine's name in checkpoints
+remote = "homelab:/srv/herdr-mirror"      # SSH target or local path for the mirror
+repo_roots = ["~/projects"]               # where to look for checkouts by origin URL
+# sleep_sync = true                       # default: on when remote is set
+# sync_timeout_secs = 600                 # how long a steal waits for sync.md steps
+```
+
+- `machine` must differ on every machine. It defaults to the hostname.
+- `remote` is any host you can reach with SSH keys and that has `git`, or a local path. Herdr creates one bare repository per project there and pushes only `refs/herdr/*`. Nothing is pushed to your project's own remotes.
+- `repo_roots` is where Herdr looks for the matching checkout when the path differs between machines. It also matches checkouts at the same path relative to your home directory.
+
+To steal from a machine, save it once with `herdr machine add`. Every machine also needs the same repository cloned, from the same origin.
+
+Check a machine with:
+
+```bash
+herdr agent handoff-check
+```
+
+It reports the config, machine name, whether the running server supports handoff, whether the mirror is reachable, the sleep hook, the agent integrations, the saved machines, and the current repository's `sync.md`.
+
+## Steal a running agent
+
+From the machine you want to work on:
+
+```bash
+herdr agent steal laptop:w1:p2      # saved machine, then the agent's pane id or name
+```
+
+In the TUI, switch to the other machine, right-click the agent's pane and choose **Take agent here**.
+
+The steal fails safely when:
+
+- the agent is mid-turn (wait, or pass `--force`)
+- your checkout here has uncommitted changes (`--allow-dirty` applies anyway)
+- the transcript here has diverged from the one being moved (`--overwrite-transcript` replaces it)
+
+Before the copy on the other machine is ended, Herdr kills its background tasks.
+
+## Pick up from a sleeping machine
+
+When sleep sync is on, the server checkpoints live agents before the host sleeps:
+
+- On Linux it uses a logind delay lock. logind allows 5 seconds by default, and Herdr uses at most 4.5.
+- On macOS it delays the system's sleep notification while the checkpoint runs.
+
+To checkpoint and push without sleeping, run `herdr agent sync`.
+
+On another machine:
+
+```bash
+cd ~/projects/app
+herdr agent pickup              # list checkpoints in the mirror for this repository
+herdr agent pickup --latest     # or pass an id from the list
+```
+
+The TUI's **resume agent** picker in the global menu also lists mirror checkpoints.
+
+### Conflicts after wake
+
+A pickup records a claim in the mirror. When the original machine wakes, its server finds the claim, freezes the agent and reports a conflict. The agent is suspended like Ctrl-Z, so nothing it was doing is lost.
+
+```bash
+herdr agent conflicts
+herdr agent resolve claude-03377f22 end    # close the stale copy
+herdr agent resolve claude-03377f22 keep   # resume it and keep both copies
+```
+
+The TUI shows the same choice as a prompt. The claim check runs on a full wake. A Mac that only half-wakes from a network packet goes back to sleep without checking; it checks the next time you open it.
+
+## Let the agent move the files (`sync.md`)
+
+By default, a checkpoint includes your uncommitted changes and untracked files. If something else already moves your files, such as the agent committing and pushing, Syncthing or a cloud drive, describe it in `sync.md`. Herdr looks for this file in two places:
+
+1. `<repo>/.herdr/sync.md`
+2. `sync.md` next to `handoff.toml`, for every repository
+
+```markdown
+## Before handoff
+Commit all work in progress on the current branch as "wip: handoff" and push it.
+
+## After resume
+Run `git pull --ff-only`, confirm `git status` is clean, and report the latest commit.
+```
+
+With a `sync.md`, checkpoints carry only the transcript, and your checkout is never overwritten. On a steal, Herdr asks the source agent to follow **Before handoff** as your standing, pre-approved instruction. The agent reports back with `herdr agent sync-done`, or with `herdr agent sync-done --failed "reason"` to stop the steal. While the agent waits for an answer, such as a permission prompt, the steal says so. The resumed agent then gets **After resume** as its first message.
+
+Claude asks permission before it runs `herdr agent sync-done`. To skip that prompt, add this rule to `permissions.allow` in `~/.claude/settings.json`:
+
+```json
+"Bash(herdr agent sync-done:*)"
+```
+
+Before-sleep checkpoints can't wait for an agent, so with a `sync.md` a sleep moves only the transcript. Rely on continuous sync and the **After resume** check.
+
+## Resume ended sessions
+
+```bash
+herdr agent history             # recently ended sessions and why they ended
+herdr agent rehydrate <id>      # resume one in a new tab
+herdr agent forget <id>
+```
+
+The TUI's **resume agent** picker, in the global menu, lists the ended sessions of the machine you are viewing. It also lists checkpoints in the mirror that can be picked up there. Press Enter to resume the selected session.
+
+## Limits
+
+- Windows has no sleep hook, and steal and pickup are untested there.
+- Codex, OpenCode and other agents are not handed off yet.
+- A checkpoint moves the working tree and the agent transcript. It does not move running processes, shell history or files outside the repository.

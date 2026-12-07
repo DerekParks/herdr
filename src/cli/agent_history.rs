@@ -17,6 +17,7 @@ pub(super) const LEAVES: &[&str] = &[
     "conflicts",
     "resolve",
     "sync-done",
+    "handoff-check",
 ];
 
 pub(super) fn history_command() -> Command {
@@ -196,6 +197,7 @@ pub(super) fn run(args: &[String]) -> std::io::Result<i32> {
         "conflicts" => conflicts_command(),
         "resolve" => resolve_command(),
         "sync-done" => sync_done_command(),
+        "handoff-check" => super::handoff_check::handoff_check_command(),
         _ => forget_command(),
     }
     .bin_name(format!("herdr agent {leaf}"));
@@ -212,6 +214,7 @@ pub(super) fn run(args: &[String]) -> std::io::Result<i32> {
         "conflicts" => conflicts(&matches),
         "resolve" => resolve(&matches),
         "sync-done" => sync_done(&matches),
+        "handoff-check" => super::handoff_check::handoff_check(&matches),
         _ => forget(&matches),
     }
 }

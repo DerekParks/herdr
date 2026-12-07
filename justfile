@@ -260,3 +260,22 @@ release $version $preview:
 # Print default config
 default-config:
     cargo run --release --locked -- --default-config
+
+# Fork: build the session-handoff release and install it over `dest`. The first
+# upstream binary replaced is kept as `<dest>.upstream` for rollback.
+[unix]
+install-fork dest="~/.local/bin/herdr":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    dest="{{dest}}"; dest="${dest/#\~/$HOME}"
+    cargo build --release --locked
+    mkdir -p "$(dirname "$dest")"
+    if [ -f "$dest" ] && [ ! -L "$dest" ] && [ ! -e "$dest.upstream" ] \
+        && ! "$dest" agent steal --help >/dev/null 2>&1; then
+        cp -p "$dest" "$dest.upstream"
+        echo "kept the upstream binary as $dest.upstream"
+    fi
+    install -m 755 target/release/herdr "$dest.new"
+    mv -f "$dest.new" "$dest"
+    echo "installed $("$dest" --version) at $dest"
+    echo "restart the server to run it: herdr server stop, then herdr"

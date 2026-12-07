@@ -132,6 +132,42 @@ fn mirror_git(dir: &Path) -> Git {
     Git::new(dir).with_env("GIT_SSH_COMMAND", SSH_COMMAND)
 }
 
+/// Whether the mirror remote can be used: SSH login plus `git` there, or a
+/// local directory that exists or can be created. Ok carries a description.
+pub(crate) fn check_remote(remote: &str) -> Result<String, String> {
+    match ssh_target(remote) {
+        Some((host, _)) => {
+            let output = std::process::Command::new("ssh")
+                .args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", host])
+                .args(["git", "--version"])
+                .stdin(std::process::Stdio::null())
+                .output()
+                .map_err(|err| err.to_string())?;
+            if output.status.success() {
+                Ok(format!(
+                    "{host} reachable over SSH ({})",
+                    String::from_utf8_lossy(&output.stdout).trim()
+                ))
+            } else {
+                Err(format!(
+                    "ssh {host} failed: {}",
+                    String::from_utf8_lossy(&output.stderr).trim()
+                ))
+            }
+        }
+        None => {
+            let path = Path::new(remote);
+            if path.is_dir() {
+                Ok(format!("local directory {remote}"))
+            } else if path.ancestors().skip(1).any(Path::is_dir) {
+                Ok(format!("local directory {remote} (created on first push)"))
+            } else {
+                Err(format!("{remote} does not exist"))
+            }
+        }
+    }
+}
+
 fn create_bare(url: &str) -> Result<(), String> {
     match ssh_target(url) {
         Some((host, path)) => {
