@@ -7791,6 +7791,73 @@ fn notification_show_api_reports_no_foreground_client() {
 }
 
 #[test]
+fn notification_sound_plays_only_on_the_most_recently_used_shell() {
+    let mut server = test_headless_server();
+    let mut controls = Vec::new();
+    for client_id in 1..=3 {
+        let (tx, control, frames) = test_client_writer();
+        controls.push((control, frames));
+        server.clients.insert(
+            client_id,
+            ClientConnection::new_with_mode(
+                ClientConnectionMode::ClientShell,
+                (80, 24),
+                crate::kitty_graphics::HostCellSize::default(),
+                client_id,
+                RenderEncoding::SemanticFrame,
+                Some(tx),
+            ),
+        );
+    }
+    let event = protocol::SemanticNotification {
+        kind: protocol::SemanticNotificationKind::Finished,
+        title: "claude done".into(),
+        body: None,
+        sound: Some(protocol::SemanticNotificationSound::Done),
+        agent: Some("claude".into()),
+        workspace_id: None,
+        tab_id: None,
+        pane_id: None,
+        position: None,
+    };
+    type Writer = std::sync::mpsc::Receiver<Vec<u8>>;
+    let sounds = |controls: &[(Writer, Writer)]| -> Vec<bool> {
+        controls
+            .iter()
+            .map(|(control, _)| {
+                match read_server_message(
+                    control
+                        .recv_timeout(Duration::from_millis(100))
+                        .expect("semantic notification"),
+                ) {
+                    ServerMessage::SemanticNotification(event) => event.sound.is_some(),
+                    other => panic!("unexpected message {other:?}"),
+                }
+            })
+            .collect()
+    };
+
+    // No shell has reported input (older clients): every shell plays it.
+    assert!(server.send_semantic_notification(event.clone()));
+    assert_eq!(sounds(&controls), [true, true, true]);
+
+    server.handle_server_event(ServerEvent::ClientShellUserActivity { client_id: 3 });
+    std::thread::sleep(Duration::from_millis(2));
+    server.handle_server_event(ServerEvent::ClientShellUserActivity { client_id: 2 });
+    assert!(server.send_semantic_notification(event.clone()));
+    assert_eq!(sounds(&controls), [false, true, false]);
+
+    // The sound follows the user, and leaves with a shell that disconnects.
+    std::thread::sleep(Duration::from_millis(2));
+    server.handle_server_event(ServerEvent::ClientShellUserActivity { client_id: 3 });
+    assert!(server.send_semantic_notification(event.clone()));
+    assert_eq!(sounds(&controls), [false, false, true]);
+    server.clients.remove(&3);
+    assert!(server.send_semantic_notification(event));
+    assert_eq!(sounds(&controls[..2]), [false, true]);
+}
+
+#[test]
 fn notification_show_api_includes_sound_in_semantic_event() {
     let mut server = test_headless_server();
     let (client_tx, client_control_rx, _client_rx) = test_client_writer();

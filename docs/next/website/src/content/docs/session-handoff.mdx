@@ -142,6 +142,10 @@ herdr agent forget <id>
 
 The TUI's **resume agent** picker, in the global menu, lists the ended sessions of the machine you are viewing. It also lists checkpoints in the mirror that can be picked up there. Press Enter to resume the selected session.
 
+## Notification sounds across machines
+
+When one herdr window shows several machines, the agent finished and needs-input sounds follow you. Each server plays a sound only in the window you last typed or clicked in, and the other windows still show the notification silently. If you work on two machines side by side, you hear one ding, from the window you are using. On a laptop away from home, you still hear dings from agents on the other machines. Windows running an older herdr do not report input, so a server plays sounds in every window until one reports.
+
 ## Limits
 
 - Windows has no sleep hook, and steal and pickup are untested there.

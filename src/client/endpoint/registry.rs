@@ -87,7 +87,11 @@ pub(crate) struct EndpointRegistry {
     connections: HashMap<ClientEndpointId, EndpointConnection>,
     failures: Vec<EndpointTransportFailure>,
     last_health_tick: Instant,
+    last_user_activity_report: Option<Instant>,
 }
+
+/// How often a shell tells its endpoints that its user is typing or clicking.
+const USER_ACTIVITY_REPORT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 
 impl EndpointRegistry {
     pub(crate) fn empty() -> Self {
@@ -97,6 +101,7 @@ impl EndpointRegistry {
             connections: HashMap::new(),
             failures: Vec::new(),
             last_health_tick: Instant::now(),
+            last_user_activity_report: None,
         }
     }
 
@@ -252,6 +257,27 @@ impl EndpointRegistry {
                     io::Error::new(io::ErrorKind::TimedOut, "endpoint health check timed out"),
                 ),
             }
+        }
+    }
+
+    /// Tells every connected endpoint that the user typed or clicked here, at
+    /// most once per interval, so each server plays notification sounds only on
+    /// the shell in use. Endpoints that do not know the control ignore it.
+    pub(crate) fn report_user_activity(&mut self, now: Instant) {
+        if self
+            .last_user_activity_report
+            .is_some_and(|last| now.saturating_duration_since(last) < USER_ACTIVITY_REPORT_INTERVAL)
+        {
+            return;
+        }
+        self.last_user_activity_report = Some(now);
+        let message = ClientMessage::EndpointControl {
+            kind: crate::protocol::endpoint::USER_ACTIVITY_KIND.into(),
+            data: String::new(),
+        };
+        let endpoint_ids = self.connections.keys().cloned().collect::<Vec<_>>();
+        for endpoint_id in endpoint_ids {
+            self.send_to(&endpoint_id, &message);
         }
     }
 
@@ -449,6 +475,45 @@ mod tests {
             EndpointSendOutcome::Sent
         );
         assert_eq!(local_sent.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn user_activity_reaches_every_endpoint_at_most_once_per_interval() {
+        let local_sent = Arc::new(Mutex::new(Vec::new()));
+        let ssh_sent = Arc::new(Mutex::new(Vec::new()));
+        let mut registry = EndpointRegistry::new(
+            FakeTransport {
+                sent: local_sent.clone(),
+                error: None,
+            },
+            1,
+            negotiation(),
+        );
+        registry.insert(
+            ClientEndpointId::Ssh(profile()),
+            FakeTransport {
+                sent: ssh_sent.clone(),
+                error: None,
+            },
+            2,
+            negotiation(),
+            false,
+        );
+        let start = Instant::now();
+        registry.report_user_activity(start);
+        registry.report_user_activity(start + std::time::Duration::from_millis(500));
+        registry.report_user_activity(start + USER_ACTIVITY_REPORT_INTERVAL);
+
+        let activity = ClientMessage::EndpointControl {
+            kind: crate::protocol::endpoint::USER_ACTIVITY_KIND.into(),
+            data: String::new(),
+        };
+        for sent in [local_sent, ssh_sent] {
+            assert_eq!(
+                *sent.lock().unwrap(),
+                vec![activity.clone(), activity.clone()]
+            );
+        }
     }
 
     #[test]

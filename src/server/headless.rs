@@ -1634,12 +1634,52 @@ impl HeadlessServer {
 
     /// Sends an ephemeral semantic event to every connected client-rendered shell.
     fn send_to_client_shells(&mut self, msg: ServerMessage) -> bool {
-        let serialized = match Self::frame_server_message(&msg) {
-            Ok(framed) => framed,
+        self.send_to_client_shells_except(msg, None)
+    }
+
+    /// Sends a notification to every shell, with its sound only on the shell
+    /// the user used last, so side-by-side machines do not all ding at once.
+    fn send_semantic_notification(&mut self, event: protocol::SemanticNotification) -> bool {
+        let sound_client = event
+            .sound
+            .is_some()
+            .then(|| crate::server::clients::notification_sound_client(&self.clients))
+            .flatten();
+        let Some(sound_client) = sound_client else {
+            return self.send_to_client_shells(ServerMessage::SemanticNotification(event));
+        };
+        let silent = ServerMessage::SemanticNotification(protocol::SemanticNotification {
+            sound: None,
+            ..event.clone()
+        });
+        self.send_to_client_shells_except(
+            silent,
+            Some((sound_client, ServerMessage::SemanticNotification(event))),
+        )
+    }
+
+    /// Sends `msg` to every client shell, or `special.1` to the shell `special.0`.
+    fn send_to_client_shells_except(
+        &mut self,
+        msg: ServerMessage,
+        special: Option<(u64, ServerMessage)>,
+    ) -> bool {
+        let frame = |msg: &ServerMessage| match Self::frame_server_message(msg) {
+            Ok(framed) => Some(framed),
             Err(err) => {
                 warn!(err = %err, "failed to serialize message for client shells");
-                return false;
+                None
             }
+        };
+        let Some(serialized) = frame(&msg) else {
+            return false;
+        };
+        let special = match special {
+            Some((client_id, msg)) => match frame(&msg) {
+                Some(framed) => Some((client_id, framed)),
+                None => return false,
+            },
+            None => None,
         };
         let client_ids = self
             .clients
@@ -1656,7 +1696,11 @@ impl HeadlessServer {
             let Some(writer) = &client.writer else {
                 continue;
             };
-            if writer.control.send(serialized.clone()).is_ok() {
+            let framed = match &special {
+                Some((special_id, framed)) if *special_id == client_id => framed.clone(),
+                _ => serialized.clone(),
+            };
+            if writer.control.send(framed).is_ok() {
                 sent = true;
             } else {
                 self.remove_client_and_resize_if_needed(client_id);
@@ -2299,6 +2343,12 @@ impl HeadlessServer {
                     self.resize_shared_runtime_to_effective_size_before_input();
                 }
                 changed
+            }
+            ServerEvent::ClientShellUserActivity { client_id } => {
+                if let Some(client) = self.clients.get_mut(&client_id) {
+                    client.last_user_input = Some(std::time::Instant::now());
+                }
+                false
             }
             ServerEvent::ClientShellFocus { client_id, focused } => {
                 let Some(client) = self.clients.get(&client_id) else {

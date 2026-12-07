@@ -178,6 +178,9 @@ pub(crate) struct ClientConnection {
     /// Last coherent shell replacement sent to this client.
     pub(crate) shell_snapshot: Option<crate::protocol::ClientShellSnapshot>,
     pub(crate) shell_agent_completions: Option<crate::protocol::endpoint::EndpointAgentCompletions>,
+    /// When this shell's user last typed or clicked in it, across all of the
+    /// endpoints it shows. Picks the one shell that plays notification sounds.
+    pub(crate) last_user_input: Option<std::time::Instant>,
     /// View policy paired with the last coherent shell replacement.
     pub(crate) shell_agent_view: Option<crate::api::schema::AgentViewSetParams>,
     /// Monotonic shell replacement revision for this connection.
@@ -248,6 +251,7 @@ impl ClientConnection {
             shell_location: None,
             shell_snapshot: None,
             shell_agent_completions: None,
+            last_user_input: None,
             shell_agent_view: None,
             shell_projection_revision: 0,
             shell_endpoint_command_in_flight: false,
@@ -479,6 +483,18 @@ pub(crate) fn latest_shell_client(clients: &HashMap<u64, ClientConnection>) -> O
         .filter(|(_, client)| client.is_active_shell_client())
         .max_by_key(|(_, client)| client.last_activity)
         .map(|(&client_id, _)| client_id)
+}
+
+/// The one shell that should play a notification sound: the one the user typed
+/// or clicked in most recently, on any endpoint it shows. `None` when no shell
+/// has reported input (older clients), and then every shell plays it.
+pub(crate) fn notification_sound_client(clients: &HashMap<u64, ClientConnection>) -> Option<u64> {
+    clients
+        .iter()
+        .filter(|(_, client)| client.is_shell_client())
+        .filter_map(|(&client_id, client)| client.last_user_input.map(|at| (client_id, at)))
+        .max_by_key(|&(_, at)| at)
+        .map(|(client_id, _)| client_id)
 }
 
 pub(crate) fn terminal_stream_client_ids(

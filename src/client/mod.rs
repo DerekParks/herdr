@@ -946,6 +946,7 @@ async fn run_client_loop(
                         )
                     }) {
                         supervisors.user_activity(now);
+                        write_stream.report_user_activity(now);
                     }
                     if crate::raw_input::events_require_host_mode_refresh(&events) {
                         refresh_host_mouse_capture(
@@ -1151,6 +1152,7 @@ async fn run_client_loop(
             ClientLoopEvent::PixelMouse(data, geometry) => {
                 if state.shell.is_some() {
                     supervisors.user_activity(now);
+                    write_stream.report_user_activity(now);
                     let (outcome, frame) = {
                         let shell = state.shell.as_mut().expect("checked shell mode");
                         let outcome = shell.handle_pixel_mouse(&data, geometry);
@@ -1212,6 +1214,17 @@ async fn run_client_loop(
                     write_stream.active_surface_available(),
                 );
                 if state.shell.is_some() {
+                    if events.iter().any(|event| {
+                        matches!(
+                            event,
+                            crate::protocol::ClientInputEvent::Key { .. }
+                                | crate::protocol::ClientInputEvent::TextCommit(_)
+                                | crate::protocol::ClientInputEvent::Mouse { .. }
+                                | crate::protocol::ClientInputEvent::Paste { .. }
+                        )
+                    }) {
+                        write_stream.report_user_activity(std::time::Instant::now());
+                    }
                     if events.iter().any(|event| {
                         matches!(event, crate::protocol::ClientInputEvent::FocusGained)
                     }) {

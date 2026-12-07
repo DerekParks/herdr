@@ -93,19 +93,17 @@ impl HeadlessServer {
         let agent = known_agent
             .map(crate::detect::agent_label)
             .map(str::to_owned);
-        self.send_to_client_shells(ServerMessage::SemanticNotification(
-            protocol::SemanticNotification {
-                kind: semantic_kind,
-                title: format!("{agent_label} {event_text}"),
-                body: non_empty_body(&context),
-                sound,
-                agent,
-                workspace_id: Some(workspace_id),
-                tab_id: Some(tab_id),
-                pane_id: Some(public_pane_id),
-                position: None,
-            },
-        ))
+        self.send_semantic_notification(protocol::SemanticNotification {
+            kind: semantic_kind,
+            title: format!("{agent_label} {event_text}"),
+            body: non_empty_body(&context),
+            sound,
+            agent,
+            workspace_id: Some(workspace_id),
+            tab_id: Some(tab_id),
+            pane_id: Some(public_pane_id),
+            position: None,
+        })
     }
 
     fn forward_pane_state_update_notifications_to_clients(
@@ -262,19 +260,17 @@ impl HeadlessServer {
                 Some(protocol::SemanticNotificationSound::Request)
             }
         };
-        let shown = self.send_to_client_shells(ServerMessage::SemanticNotification(
-            protocol::SemanticNotification {
-                kind: protocol::SemanticNotificationKind::Custom,
-                title,
-                body,
-                sound,
-                agent: None,
-                workspace_id: None,
-                tab_id: None,
-                pane_id: None,
-                position: params.position,
-            },
-        ));
+        let shown = self.send_semantic_notification(protocol::SemanticNotification {
+            kind: protocol::SemanticNotificationKind::Custom,
+            title,
+            body,
+            sound,
+            agent: None,
+            workspace_id: None,
+            tab_id: None,
+            pane_id: None,
+            position: params.position,
+        });
         if shown {
             self.app.mark_api_notification_shown(Instant::now());
         }
@@ -541,19 +537,17 @@ impl HeadlessServer {
                 let install_command = install_command.clone();
 
                 self.app.handle_internal_event(ev);
-                self.send_to_client_shells(ServerMessage::SemanticNotification(
-                    protocol::SemanticNotification {
-                        kind: protocol::SemanticNotificationKind::UpdateInstalled,
-                        title: format!("Herdr v{version} available"),
-                        body: Some(crate::update::update_install_instruction(&install_command)),
-                        sound: None,
-                        agent: None,
-                        workspace_id: None,
-                        tab_id: None,
-                        pane_id: None,
-                        position: None,
-                    },
-                ));
+                self.send_semantic_notification(protocol::SemanticNotification {
+                    kind: protocol::SemanticNotificationKind::UpdateInstalled,
+                    title: format!("Herdr v{version} available"),
+                    body: Some(crate::update::update_install_instruction(&install_command)),
+                    sound: None,
+                    agent: None,
+                    workspace_id: None,
+                    tab_id: None,
+                    pane_id: None,
+                    position: None,
+                });
 
                 let toast_msg =
                     if should_forward_toast_to_clients(self.app.state.toast_config.delivery) {
